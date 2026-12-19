@@ -1,5 +1,7 @@
 # The Thumbsons
 
+![The Thumbsons: Tapped Out, running natively on Apple Silicon Macs](docs/screens/flyer.png)
+
 Runs your own copy of The Simpsons: Tapped Out 4.69.5 for Android natively on Apple Silicon Macs, with no emulator,
 and keeps your town on your Mac. EA shut the game's servers down on January 24, 2025. The Thumbsons brings its own
 save server, which runs hidden while you play and stops when you quit.
@@ -37,6 +39,9 @@ server.
    macOS remembers that choice for this copy of the app.
 
 ## First start
+
+<img src="docs/screens/launcher.png" alt="The launcher, ready to play" width="700">
+
 The launcher asks for your copy of the game: drop it on the window, or press Install. It checks that the copy is
 the right game and version, that EA's certificate signed it, and that its engine is exactly the one The Thumbsons
 was made for. Then it keeps its own copy in the data folder. Your file isn't changed.
