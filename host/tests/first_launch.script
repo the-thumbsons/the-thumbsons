@@ -1,0 +1,38 @@
+# First launch: the game's age screen and EA's User Agreement, then whatever follows.
+# It answers for you: an adult birth date (January 1990), and it accepts EA's User Agreement. Run it only if you
+# accept that agreement.
+waitcolor 0.50 0.52 263238 40 300   # the dark age panel over the blue background
+wait 2
+dump age-1-shown
+pick 1                              # month (the picker lists 1-12)
+tap 0.4689 0.3261                   # Month field
+wait 3
+dump age-2-month
+pick 1990
+tap 0.5656 0.3261                   # Year field
+wait 3
+dump age-3-year
+tap 0.3056 0.3834                   # User Agreement checkbox
+wait 2
+dump age-4-checked
+tap 0.4989 0.6719                   # Continue
+wait 5
+dump after-continue
+# the game's question about downloading about 3 GB of content (from the built-in server on this Mac): Allow
+waitcolor 0.420 0.566 0091F6 40 90  # the blue Allow button
+wait 1
+dump download-prompt
+tap 0.4422 0.5652                   # Allow
+wait 10
+dump allow-10s
+wait 20
+dump allow-30s
+wait 30
+dump allow-60s
+wait 30
+dump allow-90s
+wait 30
+dump allow-120s
+wait 60
+dump allow-180s
+quit

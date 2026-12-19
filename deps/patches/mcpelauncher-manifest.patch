@@ -1,0 +1,82 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 069b367..44f978e 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -4,6 +4,11 @@ enable_language(C CXX ASM)
+ 
+ set(CMAKE_CXX_STANDARD 17)
+ 
++# The Thumbsons: compile with paths relative to the source tree's root, so that __FILE__ (in asserts and logs) and
++# debug info don't name a folder of the building Mac.
++get_filename_component(THUMBSONS_ROOT "${CMAKE_SOURCE_DIR}/.." ABSOLUTE)
++add_compile_options("$<$<COMPILE_LANGUAGE:C,CXX>:-ffile-prefix-map=${THUMBSONS_ROOT}/=>")
++
+ set(IS_64BIT FALSE)
+ if(CMAKE_SIZEOF_VOID_P EQUAL 8)
+     set(IS_64BIT TRUE)
+@@ -166,3 +171,6 @@ option(MSA_DAEMON_PATH "Additional paths in which the MSA daemon should be looke
+ if (MSA_DAEMON_PATH)
+     target_compile_definitions(mcpelauncher-client PRIVATE -DMSA_DAEMON_PATH="${MSA_DAEMON_PATH}")
+ endif()
++
++# The Thumbsons: native host for the Android build of Tapped Out
++add_subdirectory(${CMAKE_SOURCE_DIR}/../host ${CMAKE_BINARY_DIR}/thumbsons-host)
+diff --git a/ext/curl.cmake b/ext/curl.cmake
+index e6c32b0..340e833 100644
+--- a/ext/curl.cmake
++++ b/ext/curl.cmake
+@@ -1,10 +1,17 @@
+ include(ExternalProject)
+ 
++# The Thumbsons: CURL_EXT_NO_TLS builds curl for plain http only, with no OpenSSL. The app's own HTTP client only
++# talks to its built-in server, over http on 127.0.0.1.
++option(CURL_EXT_NO_TLS "Build curl for plain http only, without OpenSSL" OFF)
++
+ if (NOT CURL_EXT_EXTRA_OPTIONS)
+     set(CURL_EXT_EXTRA_OPTIONS )
+ endif()
+ 
+-if (APPLE)
++if (CURL_EXT_NO_TLS)
++    list(APPEND CURL_EXT_EXTRA_OPTIONS "-DCURL_ENABLE_SSL=OFF" "-DCURL_USE_OPENSSL=OFF" "-DUSE_APPLE_SECTRUST=OFF"
++        "-DHTTP_ONLY=ON")
++elseif (APPLE)
+     list(APPEND CURL_EXT_EXTRA_OPTIONS
+         "-DCURL_USE_OPENSSL=ON"
+         "-DUSE_APPLE_SECTRUST=ON"
+@@ -12,7 +19,12 @@ if (APPLE)
+         "-DCURL_CA_PATH=none")
+ endif()
+ 
+-find_package(OpenSSL REQUIRED COMPONENTS SSL Crypto)
++if (NOT CURL_EXT_NO_TLS)
++    find_package(OpenSSL REQUIRED COMPONENTS SSL Crypto)
++endif()
++if (CMAKE_OSX_DEPLOYMENT_TARGET)
++    list(APPEND CURL_EXT_EXTRA_OPTIONS "-DCMAKE_OSX_DEPLOYMENT_TARGET=${CMAKE_OSX_DEPLOYMENT_TARGET}")
++endif()
+ if (DEFINED OPENSSL_ROOT_DIR)
+     list(APPEND CURL_EXT_EXTRA_OPTIONS "-DOPENSSL_ROOT_DIR=${OPENSSL_ROOT_DIR}")
+ endif()
+@@ -24,7 +36,7 @@ endif()
+ if(OWN_CURL_SOURCE_DIR)
+     set(CURL_EXT_PROPERTIES SOURCE_DIR ${OWN_CURL_SOURCE_DIR})
+ else()
+-    if(CMAKE_VERSION VERSION_GREATER_EQUAL "3.18" AND OpenSSL_VERSION VERSION_GREATER_EQUAL "3.0.0")
++    if(CMAKE_VERSION VERSION_GREATER_EQUAL "3.18" AND (CURL_EXT_NO_TLS OR OpenSSL_VERSION VERSION_GREATER_EQUAL "3.0.0"))
+         set(CURL_EXT_PROPERTIES URL "https://curl.se/download/curl-8.21.0.tar.gz")
+     else()
+         set(CURL_EXT_PROPERTIES URL "https://curl.se/download/curl-8.0.1.tar.gz")
+@@ -44,7 +56,11 @@ add_library(curl STATIC IMPORTED)
+ add_dependencies(curl curl_ext)
+ set_property(TARGET curl PROPERTY IMPORTED_LOCATION ${CMAKE_BINARY_DIR}/ext/curl/lib/libcurl.a)
+ set_property(TARGET curl PROPERTY INTERFACE_INCLUDE_DIRECTORIES ${CMAKE_BINARY_DIR}/ext/curl/include/)
+-if (APPLE)
++if (CURL_EXT_NO_TLS AND APPLE)
++    set_property(TARGET curl PROPERTY INTERFACE_LINK_LIBRARIES "-framework SystemConfiguration;-framework CoreFoundation")
++elseif (CURL_EXT_NO_TLS)
++    set_property(TARGET curl PROPERTY INTERFACE_LINK_LIBRARIES "")
++elseif (APPLE)
+     set_property(TARGET curl PROPERTY INTERFACE_LINK_LIBRARIES "OpenSSL::SSL;OpenSSL::Crypto;-framework SystemConfiguration;-framework Security;-framework CoreFoundation")
+ else()
+     set_property(TARGET curl PROPERTY INTERFACE_LINK_LIBRARIES OpenSSL::SSL OpenSSL::Crypto)

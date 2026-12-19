@@ -1,0 +1,45 @@
+# A whole first launch in one run: the age screen, the content download, the title screen, then the new town.
+# It answers for you: an adult birth date (January 1990), and it accepts EA's User Agreement. Run it only if you
+# accept that agreement.
+# Pop-ups the script has no answer for stay open (nothing is accepted by default); videos are reported as finished.
+# Each trigger color was checked against the age screen, the download prompt, the loading screen and the title.
+
+# The age screen: its empty dark panel. Shown until the game has recorded an answer.
+if 0.50 0.60 07181E 16 150
+  wait 2
+  dump town-01-age
+  pick 1                            # month (the picker lists 1-12)
+  tap 0.4689 0.3261                 # Month field
+  wait 3
+  pick 1990
+  tap 0.5656 0.3261                 # Year field
+  wait 3
+  tap 0.3056 0.3834                 # User Agreement checkbox
+  wait 2
+  dump town-02-age-filled
+  tap 0.4989 0.6719                 # Continue
+end
+
+# the game's question about downloading about 3 GB of content (from the built-in server on this Mac): the red Decline button.
+if 0.530 0.566 A61F0C 24 60
+  wait 1
+  dump town-03-download-prompt
+  tap 0.4422 0.5652                 # Allow
+end
+
+# The title screen is ready when its login box shows the white EA logo. Never tap that box: there is no EA account.
+waitcolor 0.012 0.928 FFFFFF 24 600
+wait 2
+dump town-04-title
+tap 0.92 0.978                      # the button to play without an account
+wait 10
+dump town-05-10s
+wait 20
+dump town-06-30s
+wait 30
+dump town-07-1m
+wait 60
+dump town-08-2m
+wait 60
+dump town-09-3m
+quit

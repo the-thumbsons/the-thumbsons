@@ -1,0 +1,13 @@
+diff --git a/downloadDlcs.py b/downloadDlcs.py
+index 64420dd..cd9fe8c 100644
+--- a/downloadDlcs.py
++++ b/downloadDlcs.py
+@@ -28,7 +28,7 @@ TIER = [
+     "wav",
+ ]  # 25,50,100,retina,iphone,ipad,ipad3,mp3,caf,wav
+ 
+-ALL_LANGUAGES = True    # Download the dlcs in every languages
++ALL_LANGUAGES = False    # Download the dlcs in every languages
+ ALL_TIERS = True        # Download the dlcs in every tier
+ 
+ BASE_URL = "http://oct2018-4-35-0-uam5h44a.tstodlc.eamobile.com/netstorage/gameasset/direct/simpsons/"

@@ -1,0 +1,40 @@
+diff --git a/include/jnivm/jnitypes.h b/include/jnivm/jnitypes.h
+index 473101e..af07be5 100644
+--- a/include/jnivm/jnitypes.h
++++ b/include/jnivm/jnitypes.h
+@@ -1,4 +1,6 @@
+ #pragma once
++#include <cstdio>
++#include <typeinfo>
+ #include <memory>
+ #include <mutex>
+ #include <vector>
+@@ -302,7 +304,15 @@ template<class T, class B, class orgtype> template<class Y> B jnivm::JNITypesObj
+     if(obj) {
+         auto clazz = obj->clazz.lock();
+         if(!clazz) {
+-            obj->clazz = JNITypesObjectBase<Y, B>::GetClass(env);
++            // The Thumbsons: use the object's real C++ type when it is registered, so e.g. a String handed over as
++            // java/lang/Object (a map value, an Object[] element) still answers instanceof String correctly.
++            auto& tc = env->GetVM()->typecheck;
++            auto dyn = tc.find(typeid(*obj));
++            if(dyn != tc.end() && dyn->second) {
++                obj->clazz = dyn->second;
++            } else {
++                obj->clazz = JNITypesObjectBase<Y, B>::GetClass(env);
++            }
+         }
+         auto ref = (B)obj.get();
+         env->localframe.front().push_back(std::move(obj));
+@@ -335,7 +345,10 @@ template<class T> static std::shared_ptr<T> UnpackJObject(jnivm::Object* obj) {
+     if(ret != nullptr) {
+         return std::shared_ptr<T>(ret->shared_from_this(), ret);
+     }
+-    throw std::runtime_error("Invalid Reference, Unexpected Type");
++    // The Thumbsons: a Java object of an unexpected type reaches a typed parameter. Throwing here would unwind
++    // through the game's own frames and abort; log it and hand the method a null reference instead.
++    fprintf(stderr, "[JNIVM] Unexpected object type %s where %s was expected; passing null\n", typeid(*obj).name(), typeid(T).name());
++    return nullptr;
+ }
+ template<> std::shared_ptr<jnivm::Weak> UnpackJObject<jnivm::Weak>(jnivm::Object* obj) {
+     if(!obj) return nullptr;

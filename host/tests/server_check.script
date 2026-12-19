@@ -1,0 +1,17 @@
+# The game plays against the built-in server: it logs in and loads the town from it. No screenshots.
+# Run it with the server (no --no-server), then read logs/backend.log. A town already signed in skips the
+# title screen; the checks give up after 20 and 30 seconds, so the whole run takes at most about 90.
+
+# The age screen would mean a fresh data folder: nothing to load yet.
+if 0.50 0.60 07181E 16 20
+  wait 2
+  quit
+end
+
+# The title screen, if it shows its login box. Never tap that box: there is no EA account.
+if 0.012 0.928 FFFFFF 24 30
+  wait 2
+  tap 0.92 0.978                    # the button to play without an account
+end
+wait 30
+quit

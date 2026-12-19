@@ -1,0 +1,29 @@
+# The town after the launcher's Delete, once the game is added again: the town and the install's IDs are there, the
+# content isn't. The game gets its content again through the built-in server, then loads the same town. Run it with
+# content downloads on (docs/TESTING.md has the steps). Each trigger color was checked on the game's screens.
+
+# The game's question about downloading its content: Allow.
+if 0.530 0.566 A61F0C 24 180
+  wait 1
+  dump back-01-download
+  tap 0.4422 0.5652
+end
+# Or, as after Delete (the game remembers its earlier answer), its one-button notice about the download: its button.
+if 0.41 0.46 071A1F 16 5
+  wait 1
+  dump back-01-notice
+  tap 0.499 0.478
+end
+# The title screen, once the content is in. Never tap its login box: there is no EA account.
+if 0.012 0.928 FFFFFF 24 900
+  wait 2
+  dump back-02-title
+  tap 0.92 0.978                    # the button to play without an account
+end
+wait 30
+dump back-03-30s
+wait 30
+dump back-04-1m
+wait 60
+dump back-05-2m
+quit

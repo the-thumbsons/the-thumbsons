@@ -1,0 +1,39 @@
+# Movies inside the running game: the player, keys and clicks while one plays, and the game told when each ends.
+# Run with --probe --play-videos (played muted and unseen). The script asks for them the way the game does.
+# Android's own stopVideoIfPlaying reports an end even with no video up, so the game expects such reports.
+
+# Title screen, then the town.
+if 0.012 0.928 FFFFFF 24 240
+  wait 2
+  tap 0.92 0.978                    # the button to play without an account
+end
+wait 15
+dump movies-0-town
+
+# 1. A skippable one, skipped with Esc. The Esc must not reach the game (no Quit prompt).
+video intro.mp4 1
+wait 4
+back
+wait 2
+dump movies-1-after-esc
+
+# 2. A skippable one, skipped with a click (it lands on the video, not the town).
+video cutscene01.mp4 1
+wait 3
+tap 0.5 0.5
+wait 2
+dump movies-2-after-click
+
+# 3. One the game doesn't let you skip: Esc and clicks do nothing, it plays to its end (10.7 s).
+video cutscene03.mp4 0
+wait 2
+back
+tap 0.5 0.5
+wait 12
+dump movies-3-after-end
+
+# 4. A file that isn't there: reported finished at once, as Android does on errors.
+video no-such-movie.mp4 1
+wait 3
+dump movies-4-after-missing
+quit

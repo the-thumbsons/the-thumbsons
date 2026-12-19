@@ -1,0 +1,7 @@
+# The About window (app menu > About The Thumbsons) shows the credits and the "not affiliated" notice.
+# Run it with the built app (dist/The Thumbsons.app or the installed one): Credits.html is read from the bundle.
+# --no-server is enough: the check happens while the engine starts.
+wait 4
+window about
+wait 1
+quit

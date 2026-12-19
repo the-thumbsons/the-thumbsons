@@ -1,0 +1,15 @@
+# The window keeps to landscape shapes (4:3 to 2.4:1) and at least 960 x 540 points.
+# Each size asked for below is outside the limits; the "Surface" lines in the log show what the window became.
+if 0.012 0.928 FFFFFF 24 240
+  wait 2
+  window size 800 1200              # portrait: expect 960 x 600 (made 4:3 first, then widened to the minimum)
+  wait 2
+  window size 3000 900              # too wide: expect 2160 x 900 (2.4:1)
+  wait 2
+  window size 600 400               # too small: expect 960 x 540
+  wait 2
+  window size 1600 900              # back to the usual size
+  wait 2
+  dump window-limits-title
+end
+quit

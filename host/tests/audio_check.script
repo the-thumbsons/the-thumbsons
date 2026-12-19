@@ -1,0 +1,9 @@
+# Gets into the town and stays a while, for the sound check: run with OpenAL Soft (THUMBSONS_OPENAL=its
+# libopenal.dylib) and its "wave" output, which writes the game's mixed sound to a file instead of the speakers.
+if 0.012 0.928 FFFFFF 24 240        # the title screen's login box (white EA logo)
+  wait 2
+  tap 0.92 0.978                    # the button to play without an account
+end
+wait 45
+dump audio-town
+quit

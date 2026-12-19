@@ -1,0 +1,25 @@
+# Opens the town and saves a few frames of it a few seconds apart, as references to compare other ways of drawing
+# the same town against, on this Mac.
+# The frames are the game's own pictures: they stay in the frames folder and are never committed or shared.
+#
+#   Thumbsons --script host/tests/town_frames.script
+#
+# Same start as relaunch.script: stop if the age screen comes back, otherwise play anonymously from the title.
+if 0.50 0.60 07181E 16 90
+  wait 2
+  dump town-age-screen-again
+  quit
+end
+if 0.012 0.928 FFFFFF 24 240
+  wait 2
+  tap 0.92 0.978                    # the button to play without an account
+end
+wait 40
+dump town-40s
+wait 2
+dump town-42s
+wait 2
+dump town-44s
+wait 2
+dump town-46s
+quit

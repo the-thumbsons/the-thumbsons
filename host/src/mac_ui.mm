@@ -1,0 +1,1642 @@
+#import <Cocoa/Cocoa.h>
+#import <WebKit/WebKit.h>
+#import <AVFoundation/AVFoundation.h>
+#import <QuartzCore/QuartzCore.h>
+#include "mac_ui.h"
+#include <algorithm>
+#include <filesystem>
+
+namespace {
+
+NSString* ns(const std::string& s) {
+    NSString* r = [NSString stringWithUTF8String:s.c_str()];
+    return r ? r : @"";
+}
+
+// Limits a string to `max` characters (grapheme clusters), like Android's LengthFilter.
+NSString* limit(NSString* s, int max) {
+    if(max <= 0)
+        return s;
+    __block NSUInteger count = 0, end = 0;
+    [s enumerateSubstringsInRange:NSMakeRange(0, s.length)
+                          options:NSStringEnumerationByComposedCharacterSequences
+                       usingBlock:^(NSString*, NSRange r, NSRange, BOOL* stop) {
+                         if(count == (NSUInteger)max) {
+                             *stop = YES;
+                             return;
+                         }
+                         count++;
+                         end = NSMaxRange(r);
+                       }];
+    return [s substringToIndex:end];
+}
+
+}  // namespace
+
+// Keeps a text field within the game's character limit as the player types.
+@interface ThumbsonsLimitFormatter : NSFormatter
+@property(nonatomic) int maxChars;
+@property(nonatomic) BOOL numeric;
+@end
+
+@implementation ThumbsonsLimitFormatter
+- (NSString*)stringForObjectValue:(id)obj {
+    return [obj isKindOfClass:[NSString class]] ? obj : @"";
+}
+- (BOOL)getObjectValue:(id*)obj forString:(NSString*)string errorDescription:(NSString**)error {
+    *obj = string;
+    return YES;
+}
+- (BOOL)isPartialStringValid:(NSString*)partial newEditingString:(NSString**)newString errorDescription:(NSString**)error {
+    if(self.numeric) {
+        NSCharacterSet* bad = [[NSCharacterSet decimalDigitCharacterSet] invertedSet];
+        if([partial rangeOfCharacterFromSet:bad].location != NSNotFound)
+            return NO;
+    }
+    NSString* cut = limit(partial, self.maxChars);
+    if(cut.length != partial.length) {
+        *newString = cut;
+        return NO;
+    }
+    return YES;
+}
+@end
+
+int MacUI::alert(const std::string& title, const std::string& message, const std::vector<std::string>& buttons) {
+    @autoreleasepool {
+        NSAlert* a = [[NSAlert alloc] init];
+        a.messageText = ns(title);
+        a.informativeText = ns(message);
+        for(auto& b : buttons)
+            [a addButtonWithTitle:ns(b)];
+        if(buttons.empty())
+            [a addButtonWithTitle:@"OK"];
+        NSModalResponse r = [a runModal];
+        long idx = (long)r - (long)NSAlertFirstButtonReturn;
+        if(idx < 0 || (size_t)idx >= std::max<size_t>(buttons.size(), 1))
+            idx = 0;
+        return (int)idx;
+    }
+}
+
+bool MacUI::askText(const std::string& title, const std::string& initial, const std::string& hint, int maxChars, bool numeric,
+                    std::string& out) {
+    @autoreleasepool {
+        NSAlert* a = [[NSAlert alloc] init];
+        a.messageText = ns(title.empty() ? "Enter text" : title);
+        [a addButtonWithTitle:@"OK"];
+        [a addButtonWithTitle:@"Cancel"];
+        NSTextField* f = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 0, 300, 24)];
+        ThumbsonsLimitFormatter* fmt = [[ThumbsonsLimitFormatter alloc] init];
+        fmt.maxChars = maxChars;
+        fmt.numeric = numeric;
+        f.formatter = fmt;
+        f.stringValue = limit(ns(initial), maxChars);
+        f.placeholderString = ns(hint);
+        a.accessoryView = f;
+        [a layout];
+        a.window.initialFirstResponder = f;
+        if([a runModal] != NSAlertFirstButtonReturn)
+            return false;
+        NSString* s = limit(f.stringValue ? f.stringValue : @"", maxChars);
+        out = s.UTF8String ? s.UTF8String : "";
+        return true;
+    }
+}
+
+int MacUI::pick(const std::string& title, const std::vector<std::string>& choices, int initial) {
+    @autoreleasepool {
+        if(choices.empty())
+            return 0;
+        if(initial < 0 || (size_t)initial >= choices.size())
+            initial = 0;
+        NSAlert* a = [[NSAlert alloc] init];
+        a.messageText = ns(title);
+        [a addButtonWithTitle:@"OK"];
+        NSPopUpButton* p = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(0, 0, 240, 28) pullsDown:NO];
+        // Add through the menu so equal titles stay separate items (addItemWithTitle: merges duplicates).
+        for(auto& c : choices)
+            [p.menu addItemWithTitle:ns(c) action:nil keyEquivalent:@""];
+        [p selectItemAtIndex:initial];
+        a.accessoryView = p;
+        [a layout];
+        a.window.initialFirstResponder = p;
+        [a runModal];
+        long idx = (long)p.indexOfSelectedItem;
+        return idx < 0 ? initial : (int)idx;
+    }
+}
+
+namespace {
+float g_magnify = 0;  // main thread only: local event monitors run while SDL pumps events
+id g_magnifyMonitor = nil;
+}  // namespace
+
+void MacUI::installMagnifyMonitor() {
+    if(g_magnifyMonitor)
+        return;
+    g_magnifyMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskMagnify
+                                                             handler:^NSEvent*(NSEvent* e) {
+                                                               g_magnify += (float)e.magnification;
+                                                               return e;
+                                                             }];
+}
+
+float MacUI::takeMagnify() {
+    float m = g_magnify;
+    g_magnify = 0;
+    return m;
+}
+
+void MacUI::addMagnify(float m) {
+    g_magnify += m;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Web pages
+
+bool MacUI::offerLink(const std::string& url) {
+    @autoreleasepool {
+        NSURLComponents* c = [NSURLComponents componentsWithString:ns(url)];
+        NSString* scheme = c.scheme.lowercaseString;
+        if(!c || !c.host.length || !([scheme isEqualToString:@"http"] || [scheme isEqualToString:@"https"]))
+            return false;
+        // The query and fragment can carry the device's IDs and EA tokens: the page opens without them.
+        c.query = nil;
+        c.fragment = nil;
+        c.user = nil;
+        c.password = nil;
+        NSURL* clean = c.URL;
+        if(!clean)
+            return false;
+        NSAlert* a = [[NSAlert alloc] init];
+        a.messageText = @"Open this page in your browser?";
+        a.informativeText = [NSString stringWithFormat:@"The game wants to show a page from %@.\n\nThe Thumbsons plays "
+                                                        @"offline, and EA has closed the game's online services, so "
+                                                        @"the page may no longer be there.",
+                                                       c.host];
+        [a addButtonWithTitle:@"Open in Browser"];
+        [a addButtonWithTitle:@"Cancel"];
+        if([a runModal] != NSAlertFirstButtonReturn)
+            return false;
+        return [[NSWorkspace sharedWorkspace] openURL:clean];
+    }
+}
+
+// Shows a page that ships with the game. It may follow links inside itself (anchors); a click on any other link
+// closes the page and is handed back, and nothing else may load into it.
+@interface ThumbsonsPage : NSObject <WKNavigationDelegate, NSWindowDelegate>
+@property(nonatomic, copy) NSString* clicked;
+@property(nonatomic) BOOL loaded;
+@property(nonatomic) BOOL modal;
+@end
+
+@implementation ThumbsonsPage
+- (void)webView:(WKWebView*)web
+    decidePolicyForNavigationAction:(WKNavigationAction*)action
+                    decisionHandler:(void (^)(WKNavigationActionPolicy))decision {
+    NSURL* u = action.request.URL;
+    BOOL samePage = [u.scheme.lowercaseString isEqualToString:@"about"];
+    if(action.navigationType == WKNavigationTypeLinkActivated && !samePage) {
+        self.clicked = u.absoluteString;
+        decision(WKNavigationActionPolicyCancel);
+        [self close:nil];
+        return;
+    }
+    // The page itself was loaded from a string (about:blank); nothing else is allowed in the frame.
+    decision(samePage ? WKNavigationActionPolicyAllow : WKNavigationActionPolicyCancel);
+}
+- (void)webView:(WKWebView*)web didFinishNavigation:(WKNavigation*)nav {
+    self.loaded = YES;
+    if(web.title.length && web.window)
+        web.window.title = web.title;
+}
+- (void)webView:(WKWebView*)web didFailNavigation:(WKNavigation*)nav withError:(NSError*)error {
+    self.loaded = YES;
+}
+- (void)close:(id)sender {
+    if(self.modal) {
+        self.modal = NO;
+        [NSApp stopModal];
+    }
+}
+- (void)windowWillClose:(NSNotification*)n {
+    [self close:nil];
+}
+@end
+
+namespace {
+
+void spinUntil(BOOL (^done)(void), double seconds) {
+    NSDate* until = [NSDate dateWithTimeIntervalSinceNow:seconds];
+    while(!done() && until.timeIntervalSinceNow > 0)
+        [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+}
+
+// Content rules that block every load from the network (images, styles, scripts, frames), compiled once.
+WKContentRuleList* offlineRules() {
+    static WKContentRuleList* rules = nil;
+    static bool tried = false;
+    if(tried)
+        return rules;
+    tried = true;
+    NSString* path = [NSTemporaryDirectory() stringByAppendingPathComponent:@"thumbsons-webkit"];
+    [[NSFileManager defaultManager] createDirectoryAtPath:path withIntermediateDirectories:YES attributes:nil error:nil];
+    WKContentRuleListStore* store = [WKContentRuleListStore storeWithURL:[NSURL fileURLWithPath:path isDirectory:YES]];
+    __block BOOL done = NO;
+    // url-filter has no alternation: one rule per scheme.
+    NSString* json = @"["
+                     @"{\"trigger\":{\"url-filter\":\"^https?:\"},\"action\":{\"type\":\"block\"}},"
+                     @"{\"trigger\":{\"url-filter\":\"^wss?:\"},\"action\":{\"type\":\"block\"}},"
+                     @"{\"trigger\":{\"url-filter\":\"^ftp:\"},\"action\":{\"type\":\"block\"}}"
+                     @"]";
+    [store compileContentRuleListForIdentifier:@"thumbsons-offline"
+                        encodedContentRuleList:json
+                             completionHandler:^(WKContentRuleList* list, NSError* error) {
+                               rules = list;
+                               if(error)
+                                   NSLog(@"The Thumbsons: offline page rules failed: %@", error);
+                               done = YES;
+                             }];
+    spinUntil(^BOOL { return done; }, 10);
+    return rules;
+}
+
+WKWebView* makePageView(ThumbsonsPage* page, NSRect frame, const std::string& html) {
+    WKWebViewConfiguration* cfg = [[WKWebViewConfiguration alloc] init];
+    cfg.websiteDataStore = [WKWebsiteDataStore nonPersistentDataStore];  // no cookies or cache kept
+    if(WKContentRuleList* rules = offlineRules())
+        [cfg.userContentController addContentRuleList:rules];
+    WKWebView* web = [[WKWebView alloc] initWithFrame:frame configuration:cfg];
+    web.navigationDelegate = page;
+    [web loadHTMLString:ns(html) baseURL:nil];
+    return web;
+}
+
+}  // namespace
+
+std::string MacUI::showPage(const std::string& html, const std::string& closeLabel) {
+    @autoreleasepool {
+        const CGFloat W = 640, H = 480, bar = 52;
+        ThumbsonsPage* page = [[ThumbsonsPage alloc] init];
+        NSWindow* win = [[NSWindow alloc]
+            initWithContentRect:NSMakeRect(0, 0, W, H)
+                      styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskResizable
+                        backing:NSBackingStoreBuffered
+                          defer:NO];
+        win.releasedWhenClosed = NO;
+        win.title = @"The Thumbsons";
+        win.delegate = page;
+        win.minSize = NSMakeSize(360, 260);
+        WKWebView* web = makePageView(page, NSMakeRect(0, bar, W, H - bar), html);
+        web.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+        NSButton* close = [NSButton buttonWithTitle:ns(closeLabel.empty() ? "Close" : closeLabel)
+                                             target:page
+                                             action:@selector(close:)];
+        close.keyEquivalent = @"\r";
+        [close sizeToFit];
+        NSRect f = close.frame;
+        f.size.width = std::max<CGFloat>(f.size.width + 16, 96);
+        f.origin = NSMakePoint(W - f.size.width - 16, (bar - f.size.height) / 2);
+        close.frame = f;
+        close.autoresizingMask = NSViewMinXMargin | NSViewMaxYMargin;
+        // Esc closes it too.
+        NSButton* esc = [NSButton buttonWithTitle:@"" target:page action:@selector(close:)];
+        esc.keyEquivalent = @"\e";
+        esc.frame = NSMakeRect(0, 0, 0, 0);
+        [win.contentView addSubview:web];
+        [win.contentView addSubview:close];
+        [win.contentView addSubview:esc];
+        [win center];
+        page.modal = YES;
+        [NSApp runModalForWindow:win];
+        page.modal = NO;
+        [win orderOut:nil];
+        web.navigationDelegate = nil;
+        return page.clicked.UTF8String ? page.clicked.UTF8String : "";
+    }
+}
+
+bool MacUI::snapshotPage(const std::string& html, const std::string& pngPath) {
+    @autoreleasepool {
+        [NSApplication sharedApplication];
+        ThumbsonsPage* page = [[ThumbsonsPage alloc] init];
+        NSWindow* win = [[NSWindow alloc] initWithContentRect:NSMakeRect(-5000, -5000, 640, 428)
+                                                    styleMask:NSWindowStyleMaskBorderless
+                                                      backing:NSBackingStoreBuffered
+                                                        defer:NO];
+        win.releasedWhenClosed = NO;
+        WKWebView* web = makePageView(page, NSMakeRect(0, 0, 640, 428), html);
+        [win.contentView addSubview:web];
+        [win orderFront:nil];
+        spinUntil(^BOOL { return page.loaded; }, 15);
+        if(!page.loaded)
+            return false;
+        __block NSImage* image = nil;
+        __block BOOL done = NO;
+        [web takeSnapshotWithConfiguration:nil
+                         completionHandler:^(NSImage* img, NSError* error) {
+                           image = img;
+                           done = YES;
+                         }];
+        spinUntil(^BOOL { return done; }, 15);
+        [win orderOut:nil];
+        if(!image)
+            return false;
+        CGImageRef cg = [image CGImageForProposedRect:nil context:nil hints:nil];
+        if(!cg)
+            return false;
+        NSBitmapImageRep* rep = [[NSBitmapImageRep alloc] initWithCGImage:cg];
+        NSData* png = [rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+        return [png writeToFile:ns(pngPath) atomically:YES];
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Videos
+
+// The video's view: the player layer itself (layer-hosting), so it always fills the window. Clicks skip.
+@interface ThumbsonsVideoView : NSView
+@end
+
+namespace {
+
+struct Video {
+    NSWindow* parent = nil;
+    NSWindow* window = nil;  // borderless child window over the game window's content
+    AVPlayer* player = nil;
+    AVPlayerItem* item = nil;
+    AVPlayerLayer* layer = nil;
+    id endObserver = nil;
+    id failObserver = nil;
+    bool skippable = false;
+    bool headless = false;           // test runs: muted, window never shown
+    double started = 0;              // CACurrentMediaTime at start
+    const char* endReason = nullptr;  // set once it's over: by its notifications, a skip, or a failure
+};
+Video g_video;
+std::string g_lastVideoEnd;
+bool g_videoMuted = false;  // tests only
+
+NSRect contentRectOf(NSWindow* w) {
+    return [w contentRectForFrameRect:w.frame];
+}
+
+void endVideo(const char* why) {
+    if(!g_video.window)
+        return;
+    char where[64] = "";
+    if(g_video.item.status == AVPlayerItemStatusReadyToPlay && CMTIME_IS_NUMERIC(g_video.item.duration))
+        snprintf(where, sizeof(where), " at %.1f of %.1f s", CMTimeGetSeconds(g_video.player.currentTime),
+                 CMTimeGetSeconds(g_video.item.duration));
+    g_lastVideoEnd = std::string(why) + where;
+    [g_video.player pause];
+    if(g_video.endObserver)
+        [[NSNotificationCenter defaultCenter] removeObserver:g_video.endObserver];
+    if(g_video.failObserver)
+        [[NSNotificationCenter defaultCenter] removeObserver:g_video.failObserver];
+    if(!g_video.headless)
+        [g_video.parent removeChildWindow:g_video.window];
+    [g_video.window orderOut:nil];
+    g_video = Video{};
+}
+
+}  // namespace
+
+@implementation ThumbsonsVideoView
+- (BOOL)acceptsFirstMouse:(NSEvent*)e {
+    return YES;
+}
+- (void)mouseDown:(NSEvent*)e {
+    MacUI::skipVideo();  // Android: a touch skips a skippable video
+}
+@end
+
+bool MacUI::startVideo(void* window, const std::string& path, bool skippable, bool headless) {
+    @autoreleasepool {
+        NSWindow* parent = (__bridge NSWindow*)window;
+        NSString* file = ns(path);
+        if(!parent || g_video.window || ![[NSFileManager defaultManager] isReadableFileAtPath:file])
+            return false;
+        AVPlayerItem* item = [AVPlayerItem playerItemWithURL:[NSURL fileURLWithPath:file]];
+        AVPlayer* player = [AVPlayer playerWithPlayerItem:item];
+        player.muted = g_videoMuted || headless;
+        player.actionAtItemEnd = AVPlayerActionAtItemEndPause;
+        player.preventsDisplaySleepDuringVideoPlayback = YES;
+
+        NSRect r = contentRectOf(parent);
+        NSWindow* w = [[NSWindow alloc] initWithContentRect:r
+                                                  styleMask:NSWindowStyleMaskBorderless
+                                                    backing:NSBackingStoreBuffered
+                                                      defer:NO];
+        w.releasedWhenClosed = NO;
+        w.opaque = YES;
+        w.hasShadow = NO;
+        w.backgroundColor = NSColor.blackColor;
+        w.collectionBehavior = NSWindowCollectionBehaviorFullScreenAuxiliary;  // stays with a full-screen game
+        AVPlayerLayer* layer = [AVPlayerLayer playerLayerWithPlayer:player];
+        layer.videoGravity = AVLayerVideoGravityResizeAspect;
+        layer.backgroundColor = NSColor.blackColor.CGColor;
+        ThumbsonsVideoView* v = [[ThumbsonsVideoView alloc] initWithFrame:NSMakeRect(0, 0, r.size.width, r.size.height)];
+        v.layer = layer;  // layer-hosting: set the layer first, then ask for one
+        v.wantsLayer = YES;
+        w.contentView = v;
+        if(!headless)
+            [parent addChildWindow:w ordered:NSWindowAbove];
+
+        g_video.parent = parent;
+        g_video.window = w;
+        g_video.player = player;
+        g_video.item = item;
+        g_video.layer = layer;
+        g_video.skippable = skippable;
+        g_video.headless = headless;
+        g_video.started = CACurrentMediaTime();
+        g_video.endReason = nullptr;
+        NSNotificationCenter* nc = [NSNotificationCenter defaultCenter];
+        // Only for this video: a late notice from an earlier one must not end the next.
+        g_video.endObserver = [nc addObserverForName:AVPlayerItemDidPlayToEndTimeNotification
+                                              object:item
+                                               queue:[NSOperationQueue mainQueue]
+                                          usingBlock:^(NSNotification*) {
+                                            if(g_video.item == item && !g_video.endReason)
+                                                g_video.endReason = "played to the end";
+                                          }];
+        g_video.failObserver = [nc addObserverForName:AVPlayerItemFailedToPlayToEndTimeNotification
+                                               object:item
+                                                queue:[NSOperationQueue mainQueue]
+                                           usingBlock:^(NSNotification*) {
+                                             if(g_video.item == item && !g_video.endReason)
+                                                 g_video.endReason = "stopped by an error";
+                                           }];
+        [player play];
+        return true;
+    }
+}
+
+bool MacUI::videoPlaying() {
+    if(!g_video.window)
+        return false;
+    @autoreleasepool {
+        AVPlayerItem* item = g_video.item;
+        const char* end = g_video.endReason;
+        if(!end && item.status == AVPlayerItemStatusFailed)
+            end = "could not be played";
+        if(!end && item.status == AVPlayerItemStatusUnknown && CACurrentMediaTime() - g_video.started > 10)
+            end = "never started";  // nothing to wait for: the game would sit behind a black window
+        if(!end && item.status == AVPlayerItemStatusReadyToPlay && CMTIME_IS_NUMERIC(item.duration) && g_video.player.rate == 0) {
+            double d = CMTimeGetSeconds(item.duration), t = CMTimeGetSeconds(g_video.player.currentTime);
+            if(d > 0 && t >= d - 0.05)
+                end = "played to the end";  // in case the end notification was missed
+        }
+        if(end) {
+            endVideo(end);
+            return false;
+        }
+        // Follow the game window (moved windows carry their children along; resizes and full screen don't).
+        NSRect r = contentRectOf(g_video.parent);
+        if(!g_video.headless && !NSEqualRects(r, g_video.window.frame))
+            [g_video.window setFrame:r display:YES];
+        return true;
+    }
+}
+
+void MacUI::skipVideo() {
+    if(g_video.window && g_video.skippable && !g_video.endReason)
+        g_video.endReason = "skipped";
+}
+
+void MacUI::pauseVideo(bool pause) {
+    if(!g_video.player)
+        return;
+    if(pause)
+        [g_video.player pause];
+    else
+        [g_video.player play];
+}
+
+void MacUI::stopVideo() {
+    endVideo("stopped by the game");
+}
+
+std::string MacUI::lastVideoEnd() {
+    return g_lastVideoEnd;
+}
+
+bool MacUI::testVideo(const std::string& path, const std::string& pngPath) {
+    @autoreleasepool {
+        [NSApplication sharedApplication];
+        // Borderless, so macOS doesn't pull it onto the screen the way it keeps title bars visible.
+        NSWindow* parent = [[NSWindow alloc] initWithContentRect:NSMakeRect(-6000, -6000, 960, 540)
+                                                       styleMask:NSWindowStyleMaskBorderless
+                                                         backing:NSBackingStoreBuffered
+                                                           defer:NO];
+        parent.releasedWhenClosed = NO;
+        [parent orderFront:nil];
+        g_videoMuted = true;
+        bool ok = true;
+        auto report = [&](bool good, NSString* what) {
+            NSLog(@"Video test: %@ %@", good ? @"ok  " : @"FAIL", what);
+            ok = ok && good;
+        };
+
+        // 1. It plays: ready, shown by the layer, time advancing, one frame decoded.
+        if(!startVideo((__bridge void*)parent, path, true)) {
+            report(false, @"could not start");
+            return false;
+        }
+        AVPlayerItemVideoOutput* out = [[AVPlayerItemVideoOutput alloc]
+            initWithPixelBufferAttributes:@{(id)kCVPixelBufferPixelFormatTypeKey : @(kCVPixelFormatType_32BGRA)}];
+        [g_video.item addOutput:out];
+        spinUntil(^BOOL { return g_video.item.status != AVPlayerItemStatusUnknown && g_video.layer.readyForDisplay; }, 8);
+        report(g_video.item.status == AVPlayerItemStatusReadyToPlay, @"ready to play");
+        report(g_video.layer.readyForDisplay, @"layer has a frame to show");
+        NSSize size = g_video.item.presentationSize;
+        double duration = CMTimeGetSeconds(g_video.item.duration);
+        report(size.width > 0 && duration > 0, [NSString stringWithFormat:@"%.0fx%.0f, %.1f s", size.width, size.height, duration]);
+        report(NSEqualRects(g_video.window.frame, contentRectOf(parent)), @"covers the game window");
+        // Resized (or full screen): the window and the picture's layer must follow.
+        [parent setFrame:NSMakeRect(-6000, -6000, 1280, 800) display:NO];
+        videoPlaying();
+        spinUntil(^BOOL { return NO; }, 0.3);
+        NSSize want = contentRectOf(parent).size, got = g_video.layer.bounds.size;
+        report(NSEqualRects(g_video.window.frame, contentRectOf(parent)) && NSEqualSizes(got, want),
+               [NSString stringWithFormat:@"follows a resize (picture %.0fx%.0f)", got.width, got.height]);
+        spinUntil(^BOOL { return CMTimeGetSeconds(g_video.player.currentTime) > 1.5; }, 8);
+        double t = CMTimeGetSeconds(g_video.player.currentTime);
+        report(t > 1.5, [NSString stringWithFormat:@"playing (at %.1f s)", t]);
+        __block CVPixelBufferRef pb = nil;
+        spinUntil(^BOOL {
+          CMTime now = [out itemTimeForHostTime:CACurrentMediaTime()];
+          if([out hasNewPixelBufferForItemTime:now])
+              pb = [out copyPixelBufferForItemTime:now itemTimeForDisplay:nil];
+          return pb != nil;
+        }, 5);
+        report(pb != nil, @"decoded a frame");
+        if(pb) {
+            CVPixelBufferLockBaseAddress(pb, kCVPixelBufferLock_ReadOnly);
+            CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+            CGContextRef ctx = CGBitmapContextCreate(CVPixelBufferGetBaseAddress(pb), CVPixelBufferGetWidth(pb),
+                                                     CVPixelBufferGetHeight(pb), 8, CVPixelBufferGetBytesPerRow(pb), cs,
+                                                     kCGImageAlphaNoneSkipFirst | kCGBitmapByteOrder32Little);
+            CGImageRef img = ctx ? CGBitmapContextCreateImage(ctx) : nil;
+            if(img) {
+                NSBitmapImageRep* rep = [[NSBitmapImageRep alloc] initWithCGImage:img];
+                [[rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:ns(pngPath) atomically:YES];
+                CGImageRelease(img);
+            }
+            if(ctx)
+                CGContextRelease(ctx);
+            CGColorSpaceRelease(cs);
+            CVPixelBufferUnlockBaseAddress(pb, kCVPixelBufferLock_ReadOnly);
+            CVPixelBufferRelease(pb);
+        }
+
+        // 2. Pausing holds it; carrying on moves it again.
+        pauseVideo(true);
+        double held = CMTimeGetSeconds(g_video.player.currentTime);
+        spinUntil(^BOOL { return NO; }, 1.0);
+        report(fabs(CMTimeGetSeconds(g_video.player.currentTime) - held) < 0.05 && videoPlaying(), @"pauses");
+        pauseVideo(false);
+
+        // 3. The end is noticed: jump near it and wait.
+        [g_video.player seekToTime:CMTimeMakeWithSeconds(std::max(0.0, duration - 1.0), 600)];
+        spinUntil(^BOOL { return !videoPlaying(); }, 8);
+        report(!g_video.window, @"end reported");
+
+        report(g_lastVideoEnd.rfind("played to the end", 0) == 0, ns("ended: " + g_lastVideoEnd));
+
+        // 4. A skippable video skips on a click (through the window, as a real click arrives) or a key (the host
+        //    calls skipVideo for those); one that isn't skippable does neither.
+        auto click = [] {
+            NSView* v = g_video.window.contentView;
+            NSEvent* e = [NSEvent mouseEventWithType:NSEventTypeLeftMouseDown
+                                            location:NSMakePoint(NSMidX(v.bounds), NSMidY(v.bounds))
+                                       modifierFlags:0
+                                           timestamp:0
+                                        windowNumber:g_video.window.windowNumber
+                                             context:nil
+                                         eventNumber:0
+                                          clickCount:1
+                                            pressure:1];
+            [g_video.window sendEvent:e];
+        };
+        if(startVideo((__bridge void*)parent, path, false)) {
+            click();
+            skipVideo();
+            report(videoPlaying(), @"not skippable: clicks and keys don't skip it");
+            stopVideo();
+        }
+        if(startVideo((__bridge void*)parent, path, true)) {
+            click();
+            report(!videoPlaying() && g_lastVideoEnd.rfind("skipped", 0) == 0, @"skippable: a click skips it");
+        }
+        if(startVideo((__bridge void*)parent, path, true)) {
+            skipVideo();
+            report(!videoPlaying(), @"skippable: a key skips it");
+        }
+        stopVideo();
+        [parent orderOut:nil];
+        g_videoMuted = false;
+        return ok;
+    }
+}
+
+namespace {
+void collectTexts(NSView* v, NSMutableArray<NSString*>* out) {
+    if([v isKindOfClass:[NSTextField class]] && [[(NSTextField*)v stringValue] length])
+        [out addObject:[(NSTextField*)v stringValue]];
+    else if([v isKindOfClass:[NSTextView class]] && [[(NSTextView*)v string] length])
+        [out addObject:[(NSTextView*)v string]];
+    for(NSView* s in [v subviews])
+        collectTexts(s, out);
+}
+}  // namespace
+
+std::string MacUI::checkAboutWindow() {
+    @autoreleasepool {
+        NSMutableSet* before = [NSMutableSet set];
+        for(NSWindow* w in [NSApp windows])
+            if([w isVisible])
+                [before addObject:[NSValue valueWithNonretainedObject:w]];
+        NSString* item = @"(no About item)";
+        if([[NSApp mainMenu] numberOfItems] > 0)
+            for(NSMenuItem* it in [[[[NSApp mainMenu] itemAtIndex:0] submenu] itemArray])
+                if([it action] == @selector(orderFrontStandardAboutPanel:))
+                    item = [it title];
+        [NSApp orderFrontStandardAboutPanel:nil];
+        std::string out = std::string("menu item \"") + [item UTF8String] + "\"";
+        for(NSWindow* w in [NSApp windows]) {
+            if(![w isVisible] || [before containsObject:[NSValue valueWithNonretainedObject:w]])
+                continue;
+            NSMutableArray<NSString*>* texts = [NSMutableArray array];
+            collectTexts([w contentView], texts);
+            out += std::string("; window ") + [NSStringFromClass([w class]) UTF8String] + ":";
+            for(NSString* t in texts) {
+                NSString* one = [[t componentsSeparatedByCharactersInSet:[NSCharacterSet newlineCharacterSet]]
+                    componentsJoinedByString:@" "];
+                out += std::string(" [") + [one UTF8String] + "]";
+            }
+            [w close];
+        }
+        return out;
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// The launcher and Manage The Thumbsons windows (pages in ui_pages.h)
+
+#include "host_paths.h"
+#include <log.h>
+#include "manage.h"
+#include "saves.h"
+#include "settings.h"
+#include "setup/setup.h"
+#include "ui_pages.h"
+#include <nlohmann/json.hpp>
+#include <atomic>
+#include <fstream>
+
+namespace {
+NSArray<NSString*>* droppedPaths(id<NSDraggingInfo> info) {
+    NSArray<NSURL*>* urls = [info.draggingPasteboard readObjectsForClasses:@[ NSURL.class ]
+                                                                    options:@{NSPasteboardURLReadingFileURLsOnlyKey : @YES}];
+    NSMutableArray<NSString*>* out = [NSMutableArray array];
+    for(NSURL* u in urls)
+        if(u.path)
+            [out addObject:u.path];
+    return out;
+}
+}  // namespace
+
+namespace {
+// The arguments of a page function, as a JSON array. (A braced list of one JSON object would be that object.)
+template <class... T>
+nlohmann::json A(T&&... v) {
+    nlohmann::json a = nlohmann::json::array();
+    (a.push_back(nlohmann::json(std::forward<T>(v))), ...);
+    return a;
+}
+}  // namespace
+
+// A web view that hands dropped files to the window instead of opening them.
+@interface ThumbsonsDropView : WKWebView
+@property(nonatomic, copy) void (^onDrop)(NSArray<NSString*>* paths);
+@property(nonatomic, copy) void (^onHover)(BOOL over);
+@end
+
+@implementation ThumbsonsDropView
+- (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)info {
+    BOOL ok = self.onDrop && droppedPaths(info).count > 0;
+    if(self.onHover)
+        self.onHover(ok);
+    return ok ? NSDragOperationCopy : NSDragOperationNone;
+}
+- (NSDragOperation)draggingUpdated:(id<NSDraggingInfo>)info {
+    return self.onDrop && droppedPaths(info).count > 0 ? NSDragOperationCopy : NSDragOperationNone;
+}
+- (void)draggingExited:(id<NSDraggingInfo>)info {
+    if(self.onHover)
+        self.onHover(NO);
+}
+- (BOOL)prepareForDragOperation:(id<NSDraggingInfo>)info {
+    return self.onDrop != nil;
+}
+- (BOOL)performDragOperation:(id<NSDraggingInfo>)info {
+    if(self.onHover)
+        self.onHover(NO);
+    NSArray<NSString*>* paths = droppedPaths(info);
+    if(!self.onDrop || paths.count == 0)
+        return NO;
+    self.onDrop(paths);
+    return YES;
+}
+- (void)concludeDragOperation:(id<NSDraggingInfo>)info {
+}
+@end
+
+// Testing: what a drag of files carries, for handing a test's file to a window the way a drag does.
+@interface ThumbsonsTestDrag : NSObject
+@property(nonatomic, strong) NSPasteboard* draggingPasteboard;
+@end
+@implementation ThumbsonsTestDrag
+@end
+
+// The top strip of a window whose page runs under its see-through title bar: dragging there moves the window, as a
+// title bar would, and files dropped there go to the page like anywhere else.
+@interface ThumbsonsDragBand : NSView
+@property(nonatomic, weak) ThumbsonsDropView* page;
+@end
+
+@implementation ThumbsonsDragBand
+- (void)mouseDown:(NSEvent*)event {
+    [self.window performWindowDragWithEvent:event];
+}
+- (BOOL)acceptsFirstMouse:(NSEvent*)event {
+    return YES;
+}
+- (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)info {
+    return [self.page draggingEntered:info];
+}
+- (NSDragOperation)draggingUpdated:(id<NSDraggingInfo>)info {
+    return [self.page draggingUpdated:info];
+}
+- (void)draggingExited:(id<NSDraggingInfo>)info {
+    [self.page draggingExited:info];
+}
+- (BOOL)prepareForDragOperation:(id<NSDraggingInfo>)info {
+    return [self.page prepareForDragOperation:info];
+}
+- (BOOL)performDragOperation:(id<NSDraggingInfo>)info {
+    return [self.page performDragOperation:info];
+}
+@end
+
+// One window holding one of our pages. Messages from the page go to onMessage; call:args: runs a page function.
+@interface ThumbsonsPanel : NSObject <WKScriptMessageHandler, WKNavigationDelegate, NSWindowDelegate>
+@property(nonatomic, strong) NSWindow* window;
+@property(nonatomic, strong) ThumbsonsDropView* web;
+@property(nonatomic, weak) ThumbsonsDragBand* band;  // the strip under the title bar; none off screen
+@property(nonatomic) BOOL loaded;
+@property(nonatomic) BOOL modal;
+@property(nonatomic) BOOL busy;
+@property(nonatomic) NSInteger result;
+@property(nonatomic) int outcome;  // the last setup: 0 none yet (or running), 1 ready, 2 failed
+@property(nonatomic, copy) void (^onMessage)(NSDictionary* message);
+@end
+
+@implementation ThumbsonsPanel
+- (void)userContentController:(WKUserContentController*)ucc didReceiveScriptMessage:(WKScriptMessage*)message {
+    if([message.body isKindOfClass:[NSDictionary class]] && self.onMessage)
+        self.onMessage((NSDictionary*)message.body);
+}
+- (void)webView:(WKWebView*)web
+    decidePolicyForNavigationAction:(WKNavigationAction*)action
+                    decisionHandler:(void (^)(WKNavigationActionPolicy))decision {
+    // Only the page itself, loaded from a string (about:blank).
+    decision([action.request.URL.scheme.lowercaseString isEqualToString:@"about"] ? WKNavigationActionPolicyAllow
+                                                                                   : WKNavigationActionPolicyCancel);
+}
+- (void)webView:(WKWebView*)web didFinishNavigation:(WKNavigation*)nav {
+    self.loaded = YES;
+}
+- (void)call:(NSString*)function args:(const nlohmann::json&)args {
+    std::string js = std::string(function.UTF8String) + "(";
+    for(size_t i = 0; i < args.size(); i++)
+        js += (i ? "," : "") + args[i].dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
+    js += ")";
+    [self.web evaluateJavaScript:ns(js) completionHandler:nil];
+}
+- (void)finish:(NSInteger)result {
+    self.result = result;
+    if(self.modal) {
+        self.modal = NO;
+        [NSApp stopModal];
+    }
+}
+- (void)quitFromMenu:(id)sender {
+    [self finish:0];
+}
+- (void)windowWillClose:(NSNotification*)n {
+    [self finish:0];
+}
+@end
+
+namespace {
+
+std::string str(id v) {
+    return [v isKindOfClass:[NSString class]] ? std::string([(NSString*)v UTF8String] ?: "") : "";
+}
+
+std::string shortPath(std::string p) {
+    if(const char* home = getenv("HOME"); home && *home && p.rfind(home, 0) == 0)
+        p = "~" + p.substr(strlen(home));
+    if(p.size() > 1 && p.back() == '/')
+        p.pop_back();
+    return p;
+}
+
+ThumbsonsPanel* makePanel(const char* title, const char* body, NSSize size, bool offscreen) {
+    ThumbsonsPanel* p = [[ThumbsonsPanel alloc] init];
+    WKWebViewConfiguration* cfg = [[WKWebViewConfiguration alloc] init];
+    cfg.websiteDataStore = [WKWebsiteDataStore nonPersistentDataStore];
+    if(WKContentRuleList* rules = offlineRules())
+        [cfg.userContentController addContentRuleList:rules];
+    [cfg.userContentController addScriptMessageHandler:p name:@"thumbsons"];
+    NSRect frame = NSMakeRect(offscreen ? -7000 : 0, offscreen ? -7000 : 0, size.width, size.height);
+    // Launcher-style: the page fills the whole window, under a see-through title bar that keeps only its buttons.
+    NSWindow* win = [[NSWindow alloc]
+        initWithContentRect:frame
+                  styleMask:offscreen ? NSWindowStyleMaskBorderless
+                                      : NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
+                                            NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskFullSizeContentView
+                    backing:NSBackingStoreBuffered
+                      defer:NO];
+    win.releasedWhenClosed = NO;
+    win.title = @(title);
+    win.delegate = p;
+    win.titlebarAppearsTransparent = YES;
+    win.titleVisibility = NSWindowTitleHidden;
+    win.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
+    NSColor* night = [NSColor colorWithSRGBRed:0.043 green:0.063 blue:0.125 alpha:1];
+    win.backgroundColor = night;
+    NSView* root = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, size.width, size.height)];
+    ThumbsonsDropView* web = [[ThumbsonsDropView alloc] initWithFrame:root.bounds configuration:cfg];
+    web.navigationDelegate = p;
+    web.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    web.underPageBackgroundColor = night;
+    [root addSubview:web];
+    if(!offscreen) {
+        const CGFloat band = 40;  // the pages keep their top 40 points free of controls
+        ThumbsonsDragBand* top = [[ThumbsonsDragBand alloc]
+            initWithFrame:NSMakeRect(0, size.height - band, size.width, band)];
+        top.page = web;
+        top.autoresizingMask = NSViewWidthSizable | NSViewMinYMargin;
+        [top registerForDraggedTypes:@[ NSPasteboardTypeFileURL ]];
+        [root addSubview:top];
+        p.band = top;
+    }
+    win.contentView = root;
+    p.window = win;
+    p.web = web;
+    std::string html = std::string("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>") + title +
+                       "</title><style>" + UiPages::kStyle + "</style><script>" + UiPages::kCommon +
+                       "</script>" +
+                       // Off screen (tests), WebKit holds transitions and animations at their start: show their end.
+                       (offscreen ? "<style>*{transition:none!important;animation:none!important}</style>" : "") +
+                       "</head><body>" + body + "</body></html>";
+    [web loadHTMLString:ns(html) baseURL:nil];
+    return p;
+}
+
+// Runs the panel as a modal window until it finishes. The app menu's Quit item ends it too (during the setup
+// window, nothing else is there to quit).
+NSInteger runPanel(ThumbsonsPanel* p) {
+    NSMenuItem* quit = nil;
+    id oldTarget = nil;
+    SEL oldAction = nil;
+    if([[NSApp mainMenu] numberOfItems] > 0)
+        for(NSMenuItem* it in [[[[NSApp mainMenu] itemAtIndex:0] submenu] itemArray])
+            if(it.action == @selector(terminate:))
+                quit = it;
+    if(quit) {
+        oldTarget = quit.target;
+        oldAction = quit.action;
+        quit.target = p;
+        quit.action = @selector(quitFromMenu:);
+    }
+    [p.window center];
+    [NSApp activateIgnoringOtherApps:YES];
+    [p.window makeKeyAndOrderFront:nil];
+    p.modal = YES;
+    [NSApp runModalForWindow:p.window];
+    p.modal = NO;
+    if(quit) {
+        quit.target = oldTarget;
+        quit.action = oldAction;
+    }
+    [p.window orderOut:nil];
+    [p.web.configuration.userContentController removeScriptMessageHandlerForName:@"thumbsons"];
+    p.web.navigationDelegate = nil;
+    return p.result;
+}
+
+bool snapshotTo(ThumbsonsPanel* p, const std::string& png) {
+    __block NSImage* image = nil;
+    __block BOOL done = NO;
+    [p.web takeSnapshotWithConfiguration:nil
+                       completionHandler:^(NSImage* img, NSError*) {
+                         image = img;
+                         done = YES;
+                       }];
+    spinUntil(^BOOL { return done; }, 15);
+    CGImageRef cg = image ? [image CGImageForProposedRect:nil context:nil hints:nil] : nil;
+    if(!cg)
+        return false;
+    NSBitmapImageRep* rep = [[NSBitmapImageRep alloc] initWithCGImage:cg];
+    return [[rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:ns(png) atomically:YES];
+}
+
+std::string pageText(ThumbsonsPanel* p) {
+    __block std::string text;
+    __block BOOL done = NO;
+    [p.web evaluateJavaScript:@"[...document.querySelectorAll('main > section')].filter(s => !s.hidden).map(s => s.innerText).join('\\n')"
+            completionHandler:^(id v, NSError*) {
+              text = str(v);
+              done = YES;
+            }];
+    spinUntil(^BOOL { return done; }, 10);
+    return text;
+}
+
+bool g_autoConfirm = false;  // testing: confirm() answers yes by itself (MacUI::testLauncherDelete)
+std::string g_trashedGameFolder;  // where the launcher's last Delete put its folder in the Trash, for tests
+
+bool confirm(NSWindow* over, const std::string& title, const std::string& message, const std::string& yes) {
+    if(g_autoConfirm) {
+        Log::info("Thumbsons", "Test: answered \"%s\" to \"%s\"", yes.c_str(), title.c_str());
+        return true;
+    }
+    NSAlert* a = [[NSAlert alloc] init];
+    a.messageText = ns(title);
+    a.informativeText = ns(message);
+    [a addButtonWithTitle:ns(yes)];
+    [a addButtonWithTitle:@"Cancel"];
+    return [a runModal] == NSAlertFirstButtonReturn;
+}
+
+// --- Set up
+
+// The ready page's facts: what's already in the content folder, and where downloads would come from.
+nlohmann::json contentFacts() {
+    Manage::Content c = Manage::content();
+    std::string origin, error, host;
+    if(Setup::contentOrigin(HostPaths::apkPath(), origin, error)) {
+        host = origin.substr(origin.find("//") + 2);
+        host = host.substr(0, host.find('/'));
+    }
+    return {{"packages", c.packages}, {"bytes", c.bytes}, {"host", host}};
+}
+
+void startSetup(ThumbsonsPanel* p, std::vector<std::string> paths) {
+    if(p.busy)
+        return;
+    p.busy = YES;
+    p.outcome = 0;
+    [p call:@"working" args:nlohmann::json::array()];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+      std::string error;
+      bool ok = Setup::run(
+          paths,
+          [p](const std::string& line) {
+              std::string copy = line;
+              Log::info("Thumbsons", "Setup: %s", copy.c_str());
+              dispatch_async(dispatch_get_main_queue(), ^{
+                [p call:@"line" args:A(copy)];
+              });
+          },
+          error);
+      nlohmann::json facts = ok ? contentFacts() : nlohmann::json();
+      if(ok)
+          HostPaths::ensure();  // point the new engine at the built-in server now
+      dispatch_async(dispatch_get_main_queue(), ^{
+        p.busy = NO;
+        p.outcome = ok ? 1 : 2;
+        if(ok)
+            [p call:@"ready" args:A(facts)];
+        else
+            [p call:@"failed" args:A(error)];
+      });
+    });
+}
+
+std::vector<std::string> toPaths(NSArray<NSString*>* list) {
+    std::vector<std::string> out;
+    for(NSString* s in list)
+        out.push_back(s.UTF8String);
+    return out;
+}
+
+// Once set up, the launcher's Delete: after asking, the game and its content go to the Trash, and the window turns into
+// the one a new player sees, ready for a copy of the game. The town and its backups stay.
+void deleteGameFromLauncher(ThumbsonsPanel* p) {
+    std::string size = [NSByteCountFormatter stringFromByteCount:Manage::gameFile().bytes
+                                                       countStyle:NSByteCountFormatterCountStyleFile]
+                           .UTF8String;
+    if(!confirm(p.window, "Delete the game?", "The game and its content (" + size + ") go to the Trash. Your town stays.",
+                "Move to Trash"))
+        return;
+    std::string trashed, error;
+    if(!MacUI::deleteGameFile(trashed, error)) {
+        Log::error("Thumbsons", "Launcher: the game wasn't deleted: %s", error.c_str());
+        if(!g_autoConfirm)  // tests read the log
+            MacUI::alert("The game wasn't deleted", error, {"OK"});
+        return;
+    }
+    Log::info("Thumbsons", "Launcher: moved the game and its content (%s) to the Trash", size.c_str());
+    g_trashedGameFolder = trashed;
+    // From here it's the launcher a new player sees: a copy of the game dropped on it, or chosen with Install, sets it
+    // up again.
+    __weak ThumbsonsPanel* weak = p;
+    p.web.onDrop = ^(NSArray<NSString*>* paths) {
+      startSetup(weak, toPaths(paths));
+    };
+    [p call:@"fresh" args:nlohmann::json::array()];
+}
+
+nlohmann::json manageState();
+
+// The launcher's Settings: Manage The Thumbsons over the launcher, the window the app menu opens once the game is up.
+// A restore or Set Up Again chosen there runs right away, since nothing is running yet; then the launcher shows what's
+// true now.
+int g_settingsRuns = 0;  // for tests: how many times the launcher's Settings came back
+void settingsFromLauncher(ThumbsonsPanel* p) {
+    if(std::string shown = MacUI::showManage(); !shown.empty())
+        Log::info("Thumbsons", "Manage window showed: %s", shown.c_str());
+    if(std::string done = Manage::runRequested(); !done.empty())
+        Log::info("Thumbsons", "Launcher: %s", done.c_str());
+    g_settingsRuns++;
+    if(Setup::missing().empty()) {
+        [p call:@"refresh" args:A(manageState())];
+        return;
+    }
+    __weak ThumbsonsPanel* weak = p;
+    p.web.onDrop = ^(NSArray<NSString*>* paths) {
+      startSetup(weak, toPaths(paths));
+    };
+    [p call:@"fresh" args:nlohmann::json::array()];
+}
+
+// The launcher, on every start a player makes. Before setup it takes their copy of the game (dropped on it or chosen
+// with Install); once set up, it welcomes them back with the town's latest backup and the content. Either way, Play at
+// the bottom right starts the game.
+ThumbsonsPanel* launcherPanel(bool offscreen, bool setUp) {
+    std::string body = UiPages::kSetupBody;
+    if(setUp) {
+        // Part of the page from the start, so it never shows the setup steps first.
+        std::string state = manageState().dump();
+        for(size_t at = 0; (at = state.find("</", at)) != std::string::npos; at += 3)
+            state.replace(at, 2, "<\\/");
+        body += "<script>welcome(" + state + ")</script>";
+    }
+    ThumbsonsPanel* p = makePanel("The Thumbsons", body.c_str(), NSMakeSize(1000, 640), offscreen);
+    __weak ThumbsonsPanel* weak = p;
+    p.web.onHover = ^(BOOL over) {
+      [weak call:@"hover" args:A((bool)over)];
+    };
+    if(!setUp)  // once set up, a file dropped on it does nothing
+        p.web.onDrop = ^(NSArray<NSString*>* paths) {
+          startSetup(weak, toPaths(paths));
+        };
+    p.onMessage = ^(NSDictionary* m) {
+      ThumbsonsPanel* panel = weak;
+      std::string what = str(m[@"do"]);
+      if(what == "choose" && !panel.busy) {
+          NSOpenPanel* open = [NSOpenPanel openPanel];
+          open.canChooseFiles = YES;
+          open.canChooseDirectories = YES;
+          open.allowsMultipleSelection = YES;
+          open.message = @"Choose your game: APK, split APKs, .apks or .xapk";
+          open.prompt = @"Install";
+          [open beginSheetModalForWindow:panel.window
+                       completionHandler:^(NSModalResponse r) {
+                         if(r != NSModalResponseOK)
+                             return;
+                         NSMutableArray<NSString*>* paths = [NSMutableArray array];
+                         for(NSURL* u in open.URLs)
+                             if(u.path)
+                                 [paths addObject:u.path];
+                         startSetup(panel, toPaths(paths));
+                       }];
+      } else if(what == "play") {
+          // Play right after setting up carries the content choice; Play on a later start leaves the settings alone.
+          if([m[@"downloads"] respondsToSelector:@selector(boolValue)]) {
+              bool downloads = [m[@"downloads"] boolValue];
+              std::string error;
+              if(!downloads)
+                  Settings::setContentDownloads(false, error);
+              else if(Manage::content().packages == 0)
+                  Settings::setContentDownloadsForFirstSession(error);
+              else
+                  Settings::setContentDownloads(true, error);
+          }
+          [panel finish:1];
+      } else if(what == "deletegame" && !panel.busy) {
+          deleteGameFromLauncher(panel);
+      } else if(what == "settings" && !panel.busy) {
+          settingsFromLauncher(panel);
+      }
+    };
+    return p;
+}
+
+// --- Manage
+
+std::string setupSummary() {
+    std::ifstream f(HostPaths::root() + "game/setup.json");
+    nlohmann::json j = f ? nlohmann::json::parse(f, nullptr, false) : nlohmann::json();
+    if(!j.is_object())
+        return "Set up by hand, before The Thumbsons could set itself up.";
+    std::string from = j.value("from", "a copy"), when = j.value("setUp", "");
+    std::string text = "Set up from " + std::string(from == "APK" ? "an APK" : from);
+    // setUp is UTC; the date shown is this Mac's.
+    if(NSDate* d = [[[NSISO8601DateFormatter alloc] init] dateFromString:ns(when)])
+        text += std::string(" on ") + [NSDateFormatter localizedStringFromDate:d
+                                                                  dateStyle:NSDateFormatterMediumStyle
+                                                                  timeStyle:NSDateFormatterNoStyle]
+                                             .UTF8String;
+    text += ".";
+    if(j.value("exactTestedFile", false))
+        text += " It's exactly the file The Thumbsons was tested with.";
+    return text;
+}
+
+nlohmann::json manageState() {
+    nlohmann::json backups = nlohmann::json::array();
+    for(auto& b : Manage::backups())
+        backups.push_back({{"name", b.name}, {"bytes", b.bytes}});
+    Manage::Content c = Manage::content();
+    return {{"backups", backups},
+            {"content",
+             {{"folder", shortPath(c.folder)}, {"packages", c.packages}, {"bytes", c.bytes},
+              {"downloads", Settings::contentDownloads()}, {"firstSession", Settings::contentDownloadsForFirstSession()}}},
+            {"setup", setupSummary()},
+            {"gameFile", {{"bytes", Manage::gameFile().bytes}}}};
+}
+
+std::string backupWhen(const std::string& name) {
+    // 2026-12-11_14-05-20 -> 2026-12-11 14:05:20
+    std::string s = name.substr(0, 19);
+    if(s.size() == 19)
+        s[10] = ' ', s[13] = ':', s[16] = ':';
+    return s;
+}
+
+ThumbsonsPanel* managePanel(bool offscreen) {
+    ThumbsonsPanel* p = makePanel("Manage The Thumbsons", UiPages::kManageBody, NSMakeSize(1000, 640), offscreen);
+    __weak ThumbsonsPanel* weak = p;
+    p.onMessage = ^(NSDictionary* m) {
+      ThumbsonsPanel* panel = weak;
+      std::string what = str(m[@"do"]), error;
+      if(what == "backup") {
+          size_t before = Manage::backups().size();
+          std::string newest = before ? Manage::backups()[0].name : "";
+          Saves::backup("from Manage The Thumbsons");
+          auto now = Manage::backups();
+          bool made = !now.empty() && now[0].name != newest;
+          [panel call:@"render" args:A(manageState())];
+          [panel call:@"noted" args:A("backupNote", made ? "Backed up." : "Nothing changed since the last backup.")];
+      } else if(what == "restore") {
+          std::string name = str(m[@"name"]);
+          bool known = false;
+          for(auto& b : Manage::backups())
+              known = known || b.name == name;
+          if(known && confirm(panel.window, "Restore the town from " + backupWhen(name) + "?",
+                              "The Thumbsons quits, then puts that backup back as your town. Your town as it is now "
+                              "is kept as another backup. Open The Thumbsons again to play the restored town.",
+                              "Quit and Restore")) {
+              Manage::request({Manage::Pending::RESTORE, name});
+              [panel finish:2];
+          }
+      } else if(what == "downloads") {
+          bool on = [m[@"on"] respondsToSelector:@selector(boolValue)] && [m[@"on"] boolValue];
+          Settings::setContentDownloads(on, error);
+          [panel call:@"render" args:A(manageState())];
+      } else if(what == "check") {
+          dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            std::vector<std::string> lines;
+            Setup::verify(lines);
+            nlohmann::json j = lines;
+            dispatch_async(dispatch_get_main_queue(), ^{
+              [panel call:@"report" args:A(j)];
+            });
+          });
+      } else if(what == "folder") {
+          [[NSWorkspace sharedWorkspace] openURL:[NSURL fileURLWithPath:ns(HostPaths::root()) isDirectory:YES]];
+      } else if(what == "log") {
+          NSSavePanel* save = [NSSavePanel savePanel];
+          save.nameFieldStringValue = @"The Thumbsons log.txt";
+          save.directoryURL = [NSURL fileURLWithPath:[NSHomeDirectory() stringByAppendingPathComponent:@"Desktop"]];
+          [save beginSheetModalForWindow:panel.window
+                       completionHandler:^(NSModalResponse r) {
+                         if(r != NSModalResponseOK || !save.URL.path)
+                             return;
+                         std::string text = Manage::cleanLog();
+                         std::ofstream out(save.URL.path.UTF8String, std::ios::binary | std::ios::trunc);
+                         out << text;
+                         out.close();
+                         [panel call:@"noted"
+                                args:A("logNote", out ? "Saved " + std::string(save.URL.lastPathComponent.UTF8String) +
+                                                           ", with keys, tokens and device IDs taken out."
+                                                     : std::string("Couldn't save the log there."))];
+                       }];
+      } else if(what == "setupagain") {
+          if(confirm(panel.window, "Set The Thumbsons up again?",
+                     "The Thumbsons quits and moves your game file, and what was made from it, into the data folder's "
+                     "previous-setup folder. The next time it opens, it asks for a copy of the game. Your town and the "
+                     "game's content stay.",
+                     "Quit and Set Up Again")) {
+              Manage::request({Manage::Pending::SET_UP_AGAIN, ""});
+              [panel finish:2];
+          }
+      } else if(what == "close") {
+          [panel finish:0];
+      }
+    };
+    return p;
+}
+
+std::atomic<bool> g_manageRequested{false};
+std::atomic<bool> g_manageForTest{false};  // a test script chose the menu item: the window closes by itself
+
+}  // namespace
+
+@interface ThumbsonsMenuTarget : NSObject
+@end
+@implementation ThumbsonsMenuTarget
+- (void)manage:(id)sender {
+    g_manageRequested = true;
+}
+@end
+
+namespace {
+// Testing: checks that the strip under the title bar, not the page, gets the mouse there (so it moves the window), and
+// that the page gets it below; then drops FILE on the strip, which should hand it to setup like a drop on the page.
+bool testDrop(ThumbsonsPanel* p, NSString* file) {
+    NSView* root = p.window.contentView;
+    ThumbsonsDragBand* band = p.band;
+    if(!band) {
+        Log::error("Thumbsons", "Setup window test: the window has no strip under its title bar");
+        return false;
+    }
+    // Between the bottom of the title bar and the bottom of the strip; and the window's middle.
+    NSPoint inStrip = NSMakePoint(NSMidX(root.bounds), (NSMaxY(p.window.contentLayoutRect) + NSMinY(band.frame)) / 2);
+    NSPoint middle = NSMakePoint(NSMidX(root.bounds), NSMidY(root.bounds));
+    NSView* stripHit = [root.superview hitTest:[root convertPoint:inStrip toView:root.superview]];
+    NSView* middleHit = [root.superview hitTest:[root convertPoint:middle toView:root.superview]];
+    bool stripOk = stripHit == band, middleOk = [middleHit isDescendantOf:p.web];
+    NSPasteboard* pb = [NSPasteboard pasteboardWithUniqueName];
+    [pb clearContents];
+    [pb writeObjects:@[ [NSURL fileURLWithPath:file] ]];
+    ThumbsonsTestDrag* drag = [[ThumbsonsTestDrag alloc] init];
+    drag.draggingPasteboard = pb;
+    id<NSDraggingInfo> info = (id<NSDraggingInfo>)drag;
+    NSDragOperation entered = [band draggingEntered:info];
+    BOOL dropped = entered == NSDragOperationCopy && [band prepareForDragOperation:info] && [band performDragOperation:info];
+    [pb releaseGlobally];
+    Log::info("Thumbsons", "Setup window test: the strip under the title bar %s, the page %s; a file dropped on the strip was %s",
+              stripOk ? "gets the mouse there" : "does NOT get the mouse there",
+              middleOk ? "gets it below" : "does NOT get it below", dropped && p.busy ? "handed to setup" : "NOT handed to setup");
+    return stripOk && middleOk && dropped && p.busy;
+}
+}  // namespace
+
+bool MacUI::runLauncher(bool setUp) {
+    @autoreleasepool {
+        ThumbsonsPanel* p = launcherPanel(false, setUp);
+        // Testing: THUMBSONS_TEST_SETUP_DROP names a copy of the game. Once the page is up, it's dropped on the strip
+        // under the title bar (the drag itself is made up; what it carries and the window's handling of it are real),
+        // and Play is pressed when the copy checks out: the same window and steps a player goes through.
+        NSTimer* drive = nil;
+        const char* drop = getenv("THUMBSONS_TEST_SETUP_DROP");
+        const char* press = getenv("THUMBSONS_TEST_LAUNCHER");
+        if(setUp && ((drop && *drop) || (press && *press))) {
+            // Testing, once set up: log what the launcher shows (its heading, status and button), then press Play.
+            __block bool pressed = false;
+            drive = [NSTimer timerWithTimeInterval:0.25
+                                           repeats:YES
+                                             block:^(NSTimer* t) {
+                                               if(pressed || !p.loaded)
+                                                   return;
+                                               pressed = true;
+                                               [t invalidate];
+                                               [p.web evaluateJavaScript:@"[...document.querySelectorAll('main > "
+                                                                         @"section:not([hidden]) h1, #status, #main')]"
+                                                                         @".map(e => e.textContent).join(' / ')"
+                                                       completionHandler:^(id v, NSError*) {
+                                                         Log::info("Thumbsons", "Launcher showed: %s", str(v).c_str());
+                                                         [p.web evaluateJavaScript:@"mainButton()" completionHandler:nil];
+                                                       }];
+                                             }];
+            [[NSRunLoop mainRunLoop] addTimer:drive forMode:NSRunLoopCommonModes];
+        } else if(!setUp && drop && *drop) {
+            NSString* file = ns(drop);
+            __block bool dropped = false;
+            drive = [NSTimer timerWithTimeInterval:0.25
+                                           repeats:YES
+                                             block:^(NSTimer* t) {
+                                               if(!dropped && p.loaded) {
+                                                   dropped = true;
+                                                   if(!testDrop(p, file)) {
+                                                       [t invalidate];
+                                                       [p finish:0];
+                                                   }
+                                               } else if(dropped && p.outcome == 1) {
+                                                   [t invalidate];
+                                                   [p.web evaluateJavaScript:@"play()" completionHandler:nil];
+                                               } else if(dropped && p.outcome == 2) {
+                                                   [t invalidate];
+                                                   [p finish:0];
+                                               }
+                                             }];
+            [[NSRunLoop mainRunLoop] addTimer:drive forMode:NSRunLoopCommonModes];
+        }
+        bool ok = runPanel(p) == 1;
+        [drive invalidate];
+        return ok;
+    }
+}
+
+void MacUI::installManageMenuItem() {
+    static ThumbsonsMenuTarget* target = [[ThumbsonsMenuTarget alloc] init];
+    NSMenu* app = [[NSApp mainMenu] numberOfItems] > 0 ? [[[NSApp mainMenu] itemAtIndex:0] submenu] : nil;
+    if(!app)
+        return;
+    // SDL's app menu has a Preferences item that does nothing, on Cmd+, (where Mac apps keep their settings): Manage
+    // The Thumbsons takes it over.
+    for(NSMenuItem* it in app.itemArray)
+        if(it.action == nil && [it.keyEquivalent isEqualToString:@","]) {
+            it.title = @"Manage The Thumbsons…";
+            it.action = @selector(manage:);
+            it.target = target;
+            return;
+        }
+    NSInteger at = 0;
+    for(NSInteger i = 0; i < app.numberOfItems; i++)
+        if([app itemAtIndex:i].action == @selector(orderFrontStandardAboutPanel:))
+            at = i + 1;
+    [app insertItem:[NSMenuItem separatorItem] atIndex:at];
+    NSMenuItem* item = [[NSMenuItem alloc] initWithTitle:@"Manage The Thumbsons…" action:@selector(manage:) keyEquivalent:@","];
+    item.target = target;
+    [app insertItem:item atIndex:at + 1];
+}
+
+bool MacUI::takeManageRequest() {
+    return g_manageRequested.exchange(false);
+}
+
+std::string MacUI::showManage() {
+    @autoreleasepool {
+        ThumbsonsPanel* p = managePanel(false);
+        spinUntil(^BOOL { return p.loaded; }, 10);
+        [p call:@"render" args:A(manageState())];
+        __block std::string shown;
+        NSTimer* close = nil;
+        if(g_manageForTest.exchange(false)) {
+            // A test script chose the menu item: note what the window shows, then press its Done button.
+            close = [NSTimer
+                timerWithTimeInterval:1.0
+                              repeats:NO
+                                block:^(NSTimer*) {
+                                  [p.web evaluateJavaScript:@"[...document.querySelectorAll('h1, h2')].map(h => h.innerText)"
+                                                            @".join(' / ') + ' / ' + document.querySelectorAll("
+                                                            @"'#backups button').length + ' backups listed'"
+                                          completionHandler:^(id v, NSError*) {
+                                            shown = str(v);
+                                            [p.web evaluateJavaScript:@"document.getElementById('done').click()"
+                                                    completionHandler:nil];
+                                          }];
+                                }];
+            [[NSRunLoop mainRunLoop] addTimer:close forMode:NSRunLoopCommonModes];
+        }
+        runPanel(p);
+        [close invalidate];
+        return shown;
+    }
+}
+
+std::string MacUI::chooseManageFromMenu() {
+    NSMenu* app = [[NSApp mainMenu] numberOfItems] > 0 ? [[[NSApp mainMenu] itemAtIndex:0] submenu] : nil;
+    for(NSMenuItem* it in app.itemArray)
+        if(it.action == @selector(manage:)) {
+            g_manageForTest = true;
+            [NSApp sendAction:it.action to:it.target from:it];
+            return std::string("chose \"") + it.title.UTF8String + "\" (Cmd+" + it.keyEquivalent.UTF8String + ")";
+        }
+    return "no Manage The Thumbsons item in the app menu";
+}
+
+bool MacUI::testSetupWindow(const std::vector<std::string>& inputs, const std::string& pngPrefix, std::string& text) {
+    @autoreleasepool {
+        [NSApplication sharedApplication];
+        ThumbsonsPanel* p = launcherPanel(true, false);
+        [p.window orderFront:nil];
+        spinUntil(^BOOL { return p.loaded; }, 15);
+        snapshotTo(p, pngPrefix + "-start.png");
+        // How a file dragged over the window and a setup under way look, staged with the page's own functions: a real
+        // setup is usually over too quickly to catch. The setup below starts the page afresh.
+        [p.web evaluateJavaScript:@"hover(true)" completionHandler:nil];
+        spinUntil(^BOOL { return NO; }, 0.4);
+        snapshotTo(p, pngPrefix + "-drop.png");
+        [p.web evaluateJavaScript:@"hover(false); working(); line('Reading the copy'); line('Checking it')"
+                completionHandler:nil];
+        spinUntil(^BOOL { return NO; }, 0.4);
+        snapshotTo(p, pngPrefix + "-working.png");
+        startSetup(p, inputs);
+        spinUntil(^BOOL { return p.busy; }, 2);
+        spinUntil(^BOOL { return !p.busy; }, 120);
+        spinUntil(^BOOL { return NO; }, 0.3);  // the last page update
+        snapshotTo(p, pngPrefix + "-done.png");
+        text = pageText(p);
+        bool ready = text.find("Ready to play") != std::string::npos;
+        if(ready) {
+            // Press Play with the page's own choice.
+            [p.web evaluateJavaScript:@"play()" completionHandler:nil];
+            spinUntil(^BOOL { return p.result == 1; }, 5);
+        }
+        [p.web.configuration.userContentController removeScriptMessageHandlerForName:@"thumbsons"];
+        [p.window orderOut:nil];
+        return ready && p.result == 1;
+    }
+}
+
+std::string MacUI::testLauncherWindow(const std::string& pngPrefix) {
+    @autoreleasepool {
+        [NSApplication sharedApplication];
+        ThumbsonsPanel* p = launcherPanel(true, true);
+        [p.window orderFront:nil];
+        spinUntil(^BOOL { return p.loaded; }, 15);
+        spinUntil(^BOOL { return NO; }, 0.3);
+        snapshotTo(p, pngPrefix + "-welcome.png");
+        std::string text = pageText(p);
+        // Settings, pressed as a player presses it: Manage opens over the launcher, and (as for a test script's menu
+        // choice) presses its own Done; then the launcher is back.
+        int before = g_settingsRuns;
+        g_manageForTest = true;
+        [p.web evaluateJavaScript:@"document.getElementById('settings').click()" completionHandler:nil];
+        spinUntil(^BOOL { return g_settingsRuns > before; }, 20);
+        g_manageForTest = false;
+        text += g_settingsRuns > before ? "\nSettings: Manage opened over the launcher, and the launcher came back\n"
+                                        : "\nSettings: Manage did NOT open and come back\n";
+        [p.web.configuration.userContentController removeScriptMessageHandlerForName:@"thumbsons"];
+        [p.window orderOut:nil];
+        return text;
+    }
+}
+
+std::string MacUI::testManageWindow(const std::string& pngPrefix) {
+    @autoreleasepool {
+        [NSApplication sharedApplication];
+        ThumbsonsPanel* p = managePanel(true);
+        [p.window orderFront:nil];
+        spinUntil(^BOOL { return p.loaded; }, 15);
+        [p call:@"render" args:A(manageState())];
+        spinUntil(^BOOL { return NO; }, 0.3);
+        snapshotTo(p, pngPrefix + "-start.png");
+        [p.web evaluateJavaScript:@"check()" completionHandler:nil];
+        __block std::string text;
+        spinUntil(^BOOL {
+          text = pageText(p);
+          return text.find("Startup settings") != std::string::npos || text.find("game file kept") != std::string::npos ||
+                 text.find("can't") != std::string::npos;
+        },
+                  60);
+        snapshotTo(p, pngPrefix + "-checked.png");
+        [p.web.configuration.userContentController removeScriptMessageHandlerForName:@"thumbsons"];
+        [p.window orderOut:nil];
+        return text;
+    }
+}
+
+bool MacUI::deleteGameFile(std::string& trashed, std::string& error) {
+    @autoreleasepool {
+        namespace fs = std::filesystem;
+        Manage::GameFile g = Manage::gameFile();
+        if(g.parts.empty()) {
+            error = "There's no game here.";
+            return false;
+        }
+        // One folder holds it all, so the Trash shows one item, and that folder, dropped on the launcher, sets the game
+        // up again. Inside the data folder's disk the moves are renames: nothing is copied.
+        std::error_code ec;
+        fs::path root = HostPaths::root(), folder = root / "The Thumbsons game";
+        for(int i = 2; fs::exists(fs::symlink_status(folder, ec)); i++)
+            folder = root / ("The Thumbsons game " + std::to_string(i));
+        std::vector<std::pair<fs::path, fs::path>> moved;  // from, to
+        // After an error: every part back where it was. Only empty folders are removed, so nothing is ever lost.
+        auto putBack = [&] {
+            std::error_code e;
+            for(auto it = moved.rbegin(); it != moved.rend(); ++it) {
+                fs::create_directories(it->first.parent_path(), e);
+                fs::rename(it->second, it->first, e);
+            }
+            fs::remove(folder / "game's content", e);
+            fs::remove(folder, e);
+        };
+        fs::create_directories(folder, ec);
+        if(ec) {
+            error = "Can't make a folder in " + shortPath(root.string()) + ": " + ec.message();
+            return false;
+        }
+        for(const auto& part : g.parts) {
+            fs::path from = part.path, to = folder / part.as;
+            fs::create_directories(to.parent_path(), ec);
+            if(!ec)
+                fs::rename(from, to, ec);
+            if(ec) {
+                error = "Can't move " + shortPath(from.string()) + ": " + ec.message();
+                putBack();
+                return false;
+            }
+            moved.push_back({from, to});
+        }
+        NSURL* at = nil;
+        NSError* e = nil;
+        if(![[NSFileManager defaultManager] trashItemAtURL:[NSURL fileURLWithPath:ns(folder.string())]
+                                          resultingItemURL:&at
+                                                     error:&e]) {
+            error = "Can't move it to the Trash: " +
+                    (e ? std::string(e.localizedDescription.UTF8String) : std::string("no reason given"));
+            putBack();
+            return false;
+        }
+        trashed = at.path ? std::string(at.path.UTF8String) : folder.string();
+        fs::remove(root / "apk", ec);  // empty now (anything else in it stays)
+        return true;
+    }
+}
+
+std::string MacUI::testLauncherDelete(const std::string& pngPrefix, const std::vector<std::string>& inputs, bool& ok) {
+    @autoreleasepool {
+        [NSApplication sharedApplication];
+        ThumbsonsPanel* p = launcherPanel(true, true);
+        [p.window orderFront:nil];
+        spinUntil(^BOOL { return p.loaded; }, 15);
+        spinUntil(^BOOL { return NO; }, 0.3);
+        snapshotTo(p, pngPrefix + "-welcome.png");
+        std::string text = "== The launcher, set up\n" + pageText(p) + "\n";
+        // Drags of a file over the window, made up the way testDrop's is (what they carry and the page's handling of
+        // them are real). Set up, the page refuses them.
+        NSMutableArray<NSPasteboard*>* boards = [NSMutableArray array];
+        auto dragOf = [boards](const std::string& path) {
+            ThumbsonsTestDrag* d = [[ThumbsonsTestDrag alloc] init];
+            d.draggingPasteboard = [NSPasteboard pasteboardWithUniqueName];
+            [d.draggingPasteboard clearContents];
+            [d.draggingPasteboard writeObjects:@[ [NSURL fileURLWithPath:ns(path)] ]];
+            [boards addObject:d.draggingPasteboard];
+            return (id<NSDraggingInfo>)d;
+        };
+        id<NSDraggingInfo> before = dragOf(inputs.empty() ? HostPaths::apkPath() : inputs[0]);
+        bool tookBefore = [p.web draggingEntered:before] == NSDragOperationCopy;
+        [p.web draggingExited:before];
+        // Delete, pressed as a player presses it; its question answers yes by itself.
+        g_autoConfirm = true;
+        [p.web evaluateJavaScript:@"document.getElementById('deleteGame').click()" completionHandler:nil];
+        __block std::string now;
+        spinUntil(^BOOL {
+          now = pageText(p);
+          return now.find("Add your game") != std::string::npos;
+        },
+                  30);
+        g_autoConfirm = false;
+        spinUntil(^BOOL { return NO; }, 0.3);
+        snapshotTo(p, pngPrefix + "-deleted.png");
+        text += "== After Delete\n" + now + "\n";
+        ok = !tookBefore && now.find("Add your game") != std::string::npos;
+        // Then a copy of the game dropped on it, as a new player adds theirs: `inputs[0]`, or else the folder Delete put
+        // in the Trash.
+        std::string file = inputs.empty() ? g_trashedGameFolder : inputs[0];
+        if(file.empty()) {
+            text += "Nothing to drop: Delete put nothing in the Trash.\n";
+            ok = false;
+        } else {
+            id<NSDraggingInfo> info = dragOf(file);
+            bool took = [p.web draggingEntered:info] == NSDragOperationCopy && [p.web prepareForDragOperation:info] &&
+                        [p.web performDragOperation:info];
+            spinUntil(^BOOL { return p.busy; }, 2);
+            spinUntil(^BOOL { return !p.busy; }, 120);
+            spinUntil(^BOOL { return NO; }, 0.3);  // the last page update
+            snapshotTo(p, pngPrefix + "-setup.png");
+            std::string after = pageText(p);
+            text += "== After dropping " + std::string(ns(file).lastPathComponent.UTF8String) + " on it\n" + after + "\n";
+            text += std::string("A dropped file was ") + (tookBefore ? "taken" : "refused") +
+                    " before Delete, and " + (took ? "taken" : "refused") + " after it.\n";
+            ok = ok && took && after.find("Ready to play") != std::string::npos;
+        }
+        for(NSPasteboard* b in boards)
+            [b releaseGlobally];
+        [p.web.configuration.userContentController removeScriptMessageHandlerForName:@"thumbsons"];
+        [p.window orderOut:nil];
+        return text;
+    }
+}

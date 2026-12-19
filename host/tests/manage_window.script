@@ -1,0 +1,6 @@
+# Opens Manage The Thumbsons from the app menu while the game runs, then quits.
+# The window logs what it shows ("Manage window showed: ...") and closes itself with its Done button.
+wait 8
+window manage
+wait 4
+quit

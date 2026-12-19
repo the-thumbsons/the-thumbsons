@@ -1,0 +1,43 @@
+# Exploring the tutorial and the camera controls, one action at a time, with a frame after each.
+# Run on a snapshot of the town: it moves the tutorial on.
+if 0.012 0.928 FFFFFF 24 240        # the title screen's login box (white EA logo)
+  wait 2
+  tap 0.92 0.978                    # the button to play without an account
+end
+wait 12
+dump ex-01-town
+tap 0.50 0.15                       # the speech bubble
+wait 3
+dump ex-02
+tap 0.50 0.15
+wait 3
+dump ex-03
+tap 0.50 0.15
+wait 3
+dump ex-04
+tap 0.50 0.15
+wait 3
+dump ex-05
+tap 0.50 0.15
+wait 3
+dump ex-06
+# Zoom with the mouse wheel: in three notches, then out six.
+wheel 0.50 0.55 1
+wheel 0.50 0.55 1
+wheel 0.50 0.55 1
+wait 2
+dump ex-07-wheel-in
+wheel 0.50 0.55 -1
+wheel 0.50 0.55 -1
+wheel 0.50 0.55 -1
+wheel 0.50 0.55 -1
+wheel 0.50 0.55 -1
+wheel 0.50 0.55 -1
+wait 2
+dump ex-08-wheel-out
+# Pan: drag the map to the right and down.
+drag 0.40 0.45 0.62 0.60 0.8
+wait 2
+dump ex-09-drag
+wait 5
+quit

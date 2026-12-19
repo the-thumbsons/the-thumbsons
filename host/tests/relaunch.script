@@ -1,0 +1,25 @@
+# The launch after first_town.script: the town it made should load from the built-in server.
+# Trigger colors are the same ones first_town.script uses (checked against every first-launch screen).
+
+# The age screen again would mean the game didn't record the first answer: stop there and look.
+if 0.50 0.60 07181E 16 90
+  wait 2
+  dump relaunch-age-screen-again
+  quit
+end
+
+# The title screen, if it shows its login box. Never tap that box: there is no EA account.
+if 0.012 0.928 FFFFFF 24 240
+  wait 2
+  dump relaunch-title
+  tap 0.92 0.978                    # the button to play without an account
+end
+wait 15
+dump relaunch-15s
+wait 15
+dump relaunch-30s
+wait 30
+dump relaunch-60s
+wait 30
+dump relaunch-90s
+quit

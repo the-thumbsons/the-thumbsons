@@ -1,0 +1,118 @@
+diff --git a/src/file_misc.cpp b/src/file_misc.cpp
+index a8c9250..ad8bfe5 100644
+--- a/src/file_misc.cpp
++++ b/src/file_misc.cpp
+@@ -167,26 +167,81 @@ int shim::open_3(const char *pathname, bionic::file_status_flags flags, int mode
+     return ret;
+ }
+ 
++// Linux/bionic lock types are F_RDLCK=0, F_WRLCK=1, F_UNLCK=2; macOS uses F_RDLCK=1, F_UNLCK=2, F_WRLCK=3.
++static short lock_type_to_host(short t) {
++    switch (t) {
++        case 0: return F_RDLCK;
++        case 1: return F_WRLCK;
++        case 2: return F_UNLCK;
++        default: return -1;
++    }
++}
++static short lock_type_from_host(short t) {
++    switch (t) {
++        case F_RDLCK: return 0;
++        case F_WRLCK: return 1;
++        default: return 2;
++    }
++}
++static bool flock_to_host(const shim::bionic::flock *afl, struct flock &fl) {
++    fl = {};
++    fl.l_type = lock_type_to_host(afl->l_type);
++    fl.l_whence = afl->l_whence;
++    fl.l_start = afl->l_start;
++    fl.l_len = afl->l_len;
++    fl.l_pid = afl->l_pid;
++    if (fl.l_type < 0) {
++        errno = EINVAL;
++        return false;
++    }
++    return true;
++}
++
+ int shim::fcntl(int fd, bionic::fcntl_index cmd, void *arg) {
+     switch (cmd) {
++        case bionic::fcntl_index::DUPFD:
++            return ::fcntl(fd, F_DUPFD, (int)(intptr_t) arg);
++        case bionic::fcntl_index::DUPFD_CLOEXEC:
++            return ::fcntl(fd, F_DUPFD_CLOEXEC, (int)(intptr_t) arg);
++        case bionic::fcntl_index::GETFD:
++            return ::fcntl(fd, F_GETFD);
+         case bionic::fcntl_index::SETFD:
+             return ::fcntl(fd, F_SETFD, (int)(intptr_t) arg);
+         case bionic::fcntl_index::GETFL:
+             return (int)bionic::from_host_file_status_flags(::fcntl(fd, F_GETFL));
+         case bionic::fcntl_index::SETFL:
+             return ::fcntl(fd, F_SETFL, to_host_file_status_flags((bionic::file_status_flags) (size_t) arg));
+-        case bionic::fcntl_index::SETLK: {
++        case bionic::fcntl_index::SETLK:
++        case bionic::fcntl_index::SETLKW: {
++            struct flock fl;
++            if (!flock_to_host((bionic::flock *) arg, fl))
++                return -1;
++            return ::fcntl(fd, cmd == bionic::fcntl_index::SETLK ? F_SETLK : F_SETLKW, &fl);
++        }
++        case bionic::fcntl_index::GETLK: {
+             auto afl = (bionic::flock *) arg;
+-            struct flock fl {};
+-            fl.l_type = afl->l_type;
+-            fl.l_whence = afl->l_whence;
+-            fl.l_start = afl->l_start;
+-            fl.l_len = afl->l_len;
+-            fl.l_pid = afl->l_pid;
+-            return ::fcntl(fd, F_SETLK, &fl);
++            struct flock fl;
++            if (!flock_to_host(afl, fl))
++                return -1;
++            int r = ::fcntl(fd, F_GETLK, &fl);
++            if (r != -1) {
++                afl->l_type = lock_type_from_host(fl.l_type);
++                afl->l_whence = fl.l_whence;
++                afl->l_start = fl.l_start;
++                afl->l_len = fl.l_len;
++                afl->l_pid = fl.l_pid;
++            }
++            return r;
+         }
++        case bionic::fcntl_index::SETOWN:
++            return ::fcntl(fd, F_SETOWN, (int)(intptr_t) arg);
++        case bionic::fcntl_index::GETOWN:
++            return ::fcntl(fd, F_GETOWN);
+         default:
+-            handle_runtime_error("Unsupported fcntl %d", (int)cmd);
++            // Unknown to macOS (pipe sizes, leases, OFD locks, ...): fail the call instead of aborting the process.
++            ::fprintf(::stderr, "libc-shim: unsupported fcntl %d\n", (int)cmd);
++            errno = EINVAL;
++            return -1;
+     }
+ }
+ 
+diff --git a/src/file_misc.h b/src/file_misc.h
+index b885777..0e65b1a 100644
+--- a/src/file_misc.h
++++ b/src/file_misc.h
+@@ -34,11 +34,17 @@ namespace shim {
+         };
+ 
+         enum class fcntl_index : int {
++            DUPFD = 0,
+             GETFD = 1,
+             SETFD = 2,
+             GETFL = 3,
+             SETFL = 4,
+-            SETLK = 6
++            GETLK = 5,
++            SETLK = 6,
++            SETLKW = 7,
++            SETOWN = 8,
++            GETOWN = 9,
++            DUPFD_CLOEXEC = 1030
+         };
+ 
+         struct flock {

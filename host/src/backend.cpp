@@ -1,0 +1,374 @@
+#include "backend.h"
+#include "host_paths.h"
+#include "settings.h"
+#include "setup/setup.h"
+#include <FileUtil.h>
+#include <log.h>
+#include <nlohmann/json.hpp>
+#include <arpa/inet.h>
+#include <fcntl.h>
+#include <mach-o/dyld.h>
+#include <netinet/in.h>
+#include <signal.h>
+#include <spawn.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <fstream>
+#include <string>
+#include <thread>
+#include <vector>
+
+extern char** environ;
+
+namespace {
+
+const char* TAG = "Backend";
+const int kPort = 4242;
+
+pid_t g_pid = -1;
+bool g_stopping = false;
+int g_lifeline = -1;  // write end of the server's stdin; closing it (or dying) tells the server to exit
+
+bool isFile(const std::string& p) {
+    struct stat st;
+    return stat(p.c_str(), &st) == 0 && S_ISREG(st.st_mode) && access(p.c_str(), X_OK) == 0;
+}
+
+std::string exeDir() {
+    char buf[4096];
+    uint32_t size = sizeof(buf);
+    if(_NSGetExecutablePath(buf, &size) != 0)
+        return "";
+    char real[PATH_MAX];
+    std::string p = realpath(buf, real) ? real : buf;
+    return p.substr(0, p.rfind('/') + 1);
+}
+
+// The app carries its own node (Contents/Helpers/node); development builds fall back to an installed one.
+std::string findNode() {
+    std::vector<std::string> candidates;
+    if(const char* env = getenv("THUMBSONS_NODE"))
+        candidates.push_back(env);
+    std::string dir = exeDir();
+    candidates.push_back(dir + "../Helpers/node");
+    candidates.push_back(dir + "node");
+    if(const char* home = getenv("HOME"))
+        candidates.push_back(std::string(home) + "/.local/node/bin/node");
+    candidates.push_back("/opt/homebrew/bin/node");
+    candidates.push_back("/usr/local/bin/node");
+    for(auto& c : candidates)
+        if(isFile(c))
+            return c;
+    return "";
+}
+
+bool readable(const std::string& p) {
+    return access(p.c_str(), R_OK) == 0;
+}
+
+std::string withSlash(std::string s) {
+    if(!s.empty() && s.back() != '/')
+        s += '/';
+    return s;
+}
+
+std::string noSlash(std::string s) {
+    while(s.size() > 1 && s.back() == '/')
+        s.pop_back();
+    return s;
+}
+
+// The server's code. The app carries it in Contents/Resources/server; a development build uses the copy that
+// tools/get_deps.sh makes in the repository, third_party/gameserver-reborn. THUMBSONS_SERVER_DIR overrides both.
+// Either way it is our version (deps/patches/gameserver-reborn.patch), which keeps its config, log and
+// content in the data folder, so its own folder can stay read-only.
+std::string findServer() {
+    std::vector<std::string> candidates;
+    if(const char* env = getenv("THUMBSONS_SERVER_DIR"))
+        if(*env)
+            candidates.push_back(withSlash(env));
+    std::string dir = exeDir();
+    const std::string inApp = "/Contents/MacOS/";
+    if(dir.size() > inApp.size() && dir.compare(dir.size() - inApp.size(), inApp.size(), inApp) == 0)
+        candidates.push_back(dir + "../Resources/server/");
+    else
+        candidates.push_back(dir + "../../../third_party/gameserver-reborn/");  // mcpelauncher/build/thumbsons-host/
+    for(auto& c : candidates)
+        if(readable(c + "src/index.js") && readable(c + "src/thumbsons-config.js")) {
+            char real[PATH_MAX];
+            return realpath(c.c_str(), real) ? withSlash(real) : c;
+        }
+    return "";
+}
+
+nlohmann::json readJson(const std::string& path) {
+    std::ifstream f(path);
+    if(!f)
+        return nullptr;
+    nlohmann::json j = nlohmann::json::parse(f, nullptr, false);
+    return j.is_object() ? j : nlohmann::json(nullptr);
+}
+
+// Where missing content may be downloaded from: the game's own content server, from the player's APK.
+// THUMBSONS_CONTENT_ORIGIN replaces it, for tests with a stand-in content server.
+bool contentOrigin(std::string& origin) {
+    if(const char* o = getenv("THUMBSONS_CONTENT_ORIGIN"); o && *o) {
+        origin = withSlash(o);
+        if(origin.rfind("http://", 0) == 0 || origin.rfind("https://", 0) == 0)
+            return true;
+        Log::warn(TAG, "THUMBSONS_CONTENT_ORIGIN isn't a web address; content downloads stay off");
+        return false;
+    }
+    std::string error;
+    if(Setup::contentOrigin(HostPaths::apkPath(), origin, error))
+        return true;
+    Log::warn(TAG, "Content downloads are on, but %s; they stay off", error.c_str());
+    return false;
+}
+
+// Writes the server's config in the data folder:
+//   - it listens on 127.0.0.1:4242 only
+//   - the town is kept in <data>/saves
+//   - content is served from the content folder, and downloaded only while the player has downloads on
+//   - nothing else is sent anywhere: the TSTO API and email stay off
+// Everything else the config already had is kept, including the dashboard's admin key; a config from an older
+// setup (in the server's old folder) is the starting point when there's none yet. A missing admin key, or the
+// sample one upstream ships, is replaced by a random one. Nothing in it is logged.
+bool writeConfig(const std::string& server, const std::string& path) {
+    nlohmann::json sample = readJson(server + "config.json");
+    nlohmann::json c = readJson(path);
+    if(c.is_null())
+        c = readJson(HostPaths::root() + "backend/server/config.json");
+    if(c.is_null())
+        c = sample;
+    if(c.is_null()) {
+        Log::error(TAG, "The server's sample config (%sconfig.json) is missing", server.c_str());
+        return false;
+    }
+    c["ip"] = "127.0.0.1";
+    c["listenPort"] = kPort;
+    c["dataDirectory"] = noSlash(HostPaths::root() + "saves");
+    c["serveDlcsLocally"] = true;
+    c["localDlcFolder"] = noSlash(HostPaths::contentDir());
+    c["useTSTO_API"] = false;
+    c["useSMTP"] = false;
+    auto key = c.find("adminKey");
+    bool weak = key == c.end() || !key->is_string() || key->get<std::string>().size() < 32 ||
+                (sample.is_object() && sample.contains("adminKey") && sample["adminKey"] == *key);
+    if(weak) {
+        unsigned char bytes[24];
+        arc4random_buf(bytes, sizeof(bytes));
+        char hex[2 * sizeof(bytes) + 1];
+        for(size_t i = 0; i < sizeof(bytes); i++)
+            snprintf(hex + 2 * i, 3, "%02x", bytes[i]);
+        c["adminKey"] = hex;
+    }
+    std::string origin;
+    bool downloads = Settings::contentDownloads() && contentOrigin(origin);
+    c["thumbsonsContentDownloads"] = downloads;
+    if(downloads)
+        c["thumbsonsContentOrigin"] = origin;
+    else
+        c.erase("thumbsonsContentOrigin");
+    c["thumbsonsContentMisses"] = HostPaths::backendDir() + "content-misses.json";
+    for(const char* older : {"springfieldContentDownloads", "springfieldContentOrigin", "springfieldContentMisses"})
+        c.erase(older);  // the same settings, under the app's older name
+    Log::info(TAG, downloads ? "Content: %s; missing packages are downloaded from the game's content server"
+                             : "Content: %s (downloads off)",
+              HostPaths::contentDir().c_str());
+
+    std::string text = c.dump(2) + "\n", tmp = path + ".tmp";
+    int fd = open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    bool ok = fd >= 0 && write(fd, text.data(), text.size()) == (ssize_t)text.size() && fsync(fd) == 0;
+    if(fd >= 0)
+        ok = close(fd) == 0 && ok;
+    if(!ok || rename(tmp.c_str(), path.c_str()) != 0) {
+        Log::error(TAG, "Couldn't write the server's config (%s)", path.c_str());
+        unlink(tmp.c_str());
+        return false;
+    }
+    return true;
+}
+
+bool portOpen() {
+    int s = socket(AF_INET, SOCK_STREAM, 0);
+    if(s < 0)
+        return false;
+    sockaddr_in a{};
+    a.sin_family = AF_INET;
+    a.sin_port = htons(kPort);
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    bool ok = connect(s, (sockaddr*)&a, sizeof(a)) == 0;
+    close(s);
+    return ok;
+}
+
+bool childAlive() {
+    if(g_pid <= 0)
+        return false;
+    int status;
+    pid_t r = waitpid(g_pid, &status, WNOHANG);
+    if(r == g_pid) {
+        if(!g_stopping)
+            Log::warn(TAG, "The server exited on its own (status %d)", status);
+        g_pid = -1;
+        return false;
+    }
+    return true;
+}
+
+// Preloaded into node: exit when the game goes away. The game holds the only write end of our stdin.
+const char* kWatchdog =
+    "// Written by The Thumbsons. The game holds the other end of stdin; when it closes (quit or crash), stop.\n"
+    "process.stdin.on('end', () => process.exit(0));\n"
+    "process.stdin.on('error', () => process.exit(0));\n"
+    "process.stdin.resume();\n";
+
+}  // namespace
+
+bool Backend::owned() {
+    return g_pid > 0;
+}
+
+bool Backend::start() {
+    if(portOpen()) {
+        Log::info(TAG, "A server is already answering on 127.0.0.1:%d; using it", kPort);
+        return true;
+    }
+    std::string node = findNode();
+    if(node.empty()) {
+        Log::error(TAG, "node was not found: the built-in server can't start");
+        return false;
+    }
+    std::string server = findServer();
+    if(server.empty()) {
+        Log::error(TAG, "The built-in server is missing. The app carries it in Contents/Resources/server; a "
+                        "development build uses third_party/gameserver-reborn (tools/get_deps.sh makes it).");
+        return false;
+    }
+    std::string base = HostPaths::backendDir();
+    FileUtil::mkdirRecursive(base);
+    std::string config = base + "config.json";
+    if(!writeConfig(server, config))
+        return false;
+    std::string watchdog = base + "thumbsons-watchdog.cjs";
+    {
+        std::ofstream f(watchdog, std::ios::trunc);
+        f << kWatchdog;
+    }
+    std::remove((base + "springfield-watchdog.cjs").c_str());  // the same file, before the app's new name
+
+    std::string logPath = HostPaths::logsDir() + "backend.log";
+    rename(logPath.c_str(), (HostPaths::logsDir() + "backend.prev.log").c_str());
+    int logFd = open(logPath.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+
+    int fds[2];
+    if(pipe(fds) != 0) {
+        Log::error(TAG, "pipe failed: %s", strerror(errno));
+        if(logFd >= 0)
+            close(logFd);
+        return false;
+    }
+    fcntl(fds[0], F_SETFD, FD_CLOEXEC);
+    fcntl(fds[1], F_SETFD, FD_CLOEXEC);
+
+    posix_spawn_file_actions_t fa;
+    posix_spawn_file_actions_init(&fa);
+    posix_spawn_file_actions_adddup2(&fa, fds[0], 0);
+    if(logFd >= 0) {
+        posix_spawn_file_actions_adddup2(&fa, logFd, 1);
+        posix_spawn_file_actions_adddup2(&fa, logFd, 2);
+    }
+    posix_spawn_file_actions_addchdir_np(&fa, server.c_str());
+
+    posix_spawnattr_t attr;
+    posix_spawnattr_init(&attr);
+    // Its own process group, so terminal signals meant for the game don't hit it mid-write.
+    posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_CLOEXEC_DEFAULT);
+    posix_spawnattr_setpgroup(&attr, 0);
+
+    // Node settings from outside (NODE_OPTIONS, NODE_TLS_REJECT_UNAUTHORIZED and the like) don't reach the server.
+    std::vector<std::string> env;
+    for(char** e = environ; *e; e++)
+        if(strncmp(*e, "IP=", 3) != 0 && strncmp(*e, "LISTEN_PORT=", 12) != 0 && strncmp(*e, "NODE_", 5) != 0 &&
+           strncmp(*e, "THUMBSONS_SERVER_CONFIG=", 26) != 0)
+            env.push_back(*e);
+    env.push_back("IP=127.0.0.1");  // never listen on the network
+    env.push_back("LISTEN_PORT=" + std::to_string(kPort));
+    env.push_back("THUMBSONS_SERVER_CONFIG=" + config);
+    std::vector<char*> envp;
+    for(auto& e : env)
+        envp.push_back((char*)e.c_str());
+    envp.push_back(nullptr);
+
+    std::vector<std::string> argv = {node, "--require", watchdog, "src/index.js"};
+    std::vector<char*> argp;
+    for(auto& a : argv)
+        argp.push_back((char*)a.c_str());
+    argp.push_back(nullptr);
+
+    pid_t pid = -1;
+    int rc = posix_spawn(&pid, node.c_str(), &fa, &attr, argp.data(), envp.data());
+    posix_spawn_file_actions_destroy(&fa);
+    posix_spawnattr_destroy(&attr);
+    close(fds[0]);
+    if(logFd >= 0)
+        close(logFd);
+    if(rc != 0) {
+        Log::error(TAG, "Could not start the server: %s", strerror(rc));
+        close(fds[1]);
+        return false;
+    }
+    g_pid = pid;
+    g_lifeline = fds[1];
+    Log::info(TAG, "Started the built-in server (pid %d) from %s", (int)pid, server.c_str());
+    return true;
+}
+
+bool Backend::waitReady(int timeoutMs) {
+    auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
+    while(std::chrono::steady_clock::now() < end) {
+        if(portOpen())
+            return true;
+        if(g_lifeline >= 0 && !childAlive())
+            return false;
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+    Log::warn(TAG, "The server did not answer within %d ms", timeoutMs);
+    return false;
+}
+
+void Backend::stop() {
+    g_stopping = true;
+    if(g_lifeline >= 0) {
+        close(g_lifeline);  // the watchdog exits node cleanly
+        g_lifeline = -1;
+    }
+    if(g_pid <= 0)
+        return;
+    auto waitExit = [](int ms) {
+        auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+        while(std::chrono::steady_clock::now() < end) {
+            if(!childAlive())
+                return true;
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        }
+        return false;
+    };
+    if(waitExit(3000)) {
+        Log::info(TAG, "The built-in server stopped");
+        return;
+    }
+    kill(g_pid, SIGTERM);
+    if(waitExit(2000))
+        return;
+    Log::warn(TAG, "The server did not stop; killing it");
+    kill(g_pid, SIGKILL);
+    waitExit(1000);
+}

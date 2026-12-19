@@ -1,0 +1,454 @@
+diff --git a/src/index.js b/src/index.js
+index c306d4b..c21745e 100644
+--- a/src/index.js
++++ b/src/index.js
+@@ -7,8 +7,8 @@ import chalk from "chalk";
+ import { debugWithTime } from "./util/debugUtil.js";
+ 
+ import "dotenv/config";
+-import config from "../config.json" with { type: "json" };
+-const configFilePath = "./config.json";
++import config, { configPath as configFilePath, keepSavesInDataDirectory, logPath } from "../src/thumbsons-config.js";
++import { contentRoute, onlyLocalHosts } from "./thumbsons-content.js";
+ 
+ import fs from "fs";
+ import sqlite3 from "sqlite3";
+@@ -30,13 +30,16 @@ if (!config.adminKey) config.adminKey = randomBytes(32).toString("hex"); // Rand
+ fs.writeFileSync(configFilePath, JSON.stringify(config, null, 2)); // Update the file too, since "config.adminKey = " just changes it in memory
+ 
+ // Reset log
+-if (fs.existsSync("latest.log"))
+-  fs.rmSync("latest.log");
++if (fs.existsSync(logPath))
++  fs.rmSync(logPath);
+ 
+ const app = express();
+ const PORT = process.env.LISTEN_PORT || config.listenPort;
+ const IP = process.env.IP || config.ip || '0.0.0.0';
+ 
++// The Thumbsons: answer only requests addressed to this computer by name (see thumbsons-content.js)
++app.use(onlyLocalHosts(debugWithTime));
++
+ // Disable unnecessary Express features
+ app.disable("x-powered-by");
+ app.disable("etag");
+@@ -85,10 +88,11 @@ if (config.serveDlcsLocally) {
+   debugWithTime(0, "Serving DLCs from local directory: " + config.localDlcFolder);
+ 
+   if (!fs.existsSync(config.localDlcFolder)) {
+-    fs.mkdirSync(config.localDlcFolder);
++    fs.mkdirSync(config.localDlcFolder, { recursive: true });
+   }
+ 
+-  app.use("/dlc", express.static(config.localDlcFolder));
++  // The Thumbsons: the local folder, plus downloads of missing packages when the player has switched them on
++  app.use("/dlc", contentRoute(config, debugWithTime));
+ } else {
+   debugWithTime(1, "DLCs will not be served from a local directory.");
+ }
+@@ -106,8 +110,11 @@ app.use((err, req, res, next) => {
+   res.status(500).send("Do'h! Error 500");
+ });
+ 
+-app.listen(PORT, IP, () => { 
+-  debugWithTime(0, `Listening on port ${PORT}`);
+-  global.running = true; // For the dashboard
+-  global.lobbyTime = 0; // 0 for current time
+-});
++// The Thumbsons: listen only once every player's saves point into this data folder (see thumbsons-config.js).
++keepSavesInDataDirectory(config.dataDirectory, debugWithTime).then(() =>
++  app.listen(PORT, IP, () => {
++    debugWithTime(0, `Listening on port ${PORT}`);
++    global.running = true; // For the dashboard
++    global.lobbyTime = 0; // 0 for current time
++  })
++);
+diff --git a/src/routes/authRoutes/connect/connect.controller.js b/src/routes/authRoutes/connect/connect.controller.js
+index 3fb9099..1647758 100644
+--- a/src/routes/authRoutes/connect/connect.controller.js
++++ b/src/routes/authRoutes/connect/connect.controller.js
+@@ -3,7 +3,7 @@ import { Router } from "express";
+ import sqlite3 from "sqlite3";
+ import { randomBytes } from "crypto";
+ 
+-import config from "../../../../config.json" with { type: "json" };
++import config from "../../../../src/thumbsons-config.js";
+ 
+ import jwt from "jsonwebtoken";
+ import generateToken from "./tokenGen.js";
+diff --git a/src/routes/dashboardRoutes/api/api.controller.js b/src/routes/dashboardRoutes/api/api.controller.js
+index ddc47cb..f79e1e8 100644
+--- a/src/routes/dashboardRoutes/api/api.controller.js
++++ b/src/routes/dashboardRoutes/api/api.controller.js
+@@ -7,7 +7,7 @@ import sqlite3 from "sqlite3";
+ import protobuf from "protobufjs";
+ import fs from "fs";
+ 
+-import config from "../../../../config.json" with { type: "json" };
++import config from "../../../../src/thumbsons-config.js";
+ 
+ const db = new sqlite3.Database(
+   config.dataDirectory + "/users.db",
+diff --git a/src/routes/dashboardRoutes/dashboard.controller.js b/src/routes/dashboardRoutes/dashboard.controller.js
+index 66da131..5fd34a4 100644
+--- a/src/routes/dashboardRoutes/dashboard.controller.js
++++ b/src/routes/dashboardRoutes/dashboard.controller.js
+@@ -4,7 +4,7 @@ import cookieParser from "cookie-parser";
+ 
+ import apiController from "./api/api.controller.js";
+ 
+-import config from "../../../config.json" with { type: "json" };
++import config from "../../../src/thumbsons-config.js";
+ 
+ const router = Router();
+ 
+diff --git a/src/routes/dashboardRoutes/userdash.controller.js b/src/routes/dashboardRoutes/userdash.controller.js
+index b94e85e..f92438f 100644
+--- a/src/routes/dashboardRoutes/userdash.controller.js
++++ b/src/routes/dashboardRoutes/userdash.controller.js
+@@ -7,7 +7,7 @@ import nodemailer from "nodemailer";
+ 
+ import sqlite3 from "sqlite3";
+ 
+-import config from "../../../config.json" with { type: "json" };
++import config from "../../../src/thumbsons-config.js";
+ 
+ import { randomBytes } from "crypto";
+ 
+diff --git a/src/routes/directorRoutes/platform/platform.controller.js b/src/routes/directorRoutes/platform/platform.controller.js
+index ff27ac7..8a18bc2 100644
+--- a/src/routes/directorRoutes/platform/platform.controller.js
++++ b/src/routes/directorRoutes/platform/platform.controller.js
+@@ -2,7 +2,7 @@ import { Router } from "express";
+ 
+ import fs from "fs";
+ 
+-import config from "../../../../config.json" with { type: "json" };
++import config from "../../../../src/thumbsons-config.js";
+ 
+ const router = Router();
+ 
+diff --git a/src/routes/mhRoutes/games/games.controller.js b/src/routes/mhRoutes/games/games.controller.js
+index 8e21a43..e614393 100644
+--- a/src/routes/mhRoutes/games/games.controller.js
++++ b/src/routes/mhRoutes/games/games.controller.js
+@@ -6,7 +6,7 @@ import fs from "fs";
+ import sqlite3 from "sqlite3";
+ import { v4 as uuidv4 } from "uuid";
+ 
+-import config from "../../../../config.json" with { type: "json" };
++import config from "../../../../src/thumbsons-config.js";
+ 
+ const db = new sqlite3.Database(
+   config.dataDirectory + "/users.db",
+@@ -152,7 +152,7 @@ router.post(
+ 
+             let message = WholeLandTokenResponse.create({
+               token: newWholeLandToken,
+-              conflict: "0",
++              conflict: false,
+             });
+             res.type("application/x-protobuf"); // Make sure the client knows it's protobuf
+             res.send(WholeLandTokenResponse.encode(message).finish());
+@@ -226,7 +226,7 @@ router.get(
+ 
+         let message = WholeLandTokenResponse.create({
+           token: userData.WholeLandToken,
+-          conflict: "0",
++          conflict: false,
+         });
+         res.type("application/x-protobuf"); // Make sure the client knows it's protobuf
+         res.send(WholeLandTokenResponse.encode(message).finish());
+@@ -311,7 +311,7 @@ router.post(
+             "Data.DeleteTokenResponse",
+           );
+ 
+-          let message = DeleteTokenResponse.create({ result: "0" });
++          let message = DeleteTokenResponse.create({ result: false });
+           res.type("application/x-protobuf"); // Make sure the client knows it's protobuf
+           res.send(DeleteTokenResponse.encode(message).finish());
+           return;
+@@ -335,7 +335,7 @@ router.post(
+             "Data.DeleteTokenResponse",
+           );
+ 
+-          let message = DeleteTokenResponse.create({ result: "1" });
++          let message = DeleteTokenResponse.create({ result: true });
+           res.type("application/x-protobuf"); // Make sure the client knows it's protobuf
+           res.send(DeleteTokenResponse.encode(message).finish());
+         });
+diff --git a/src/routes/mhRoutes/users/users.controller.js b/src/routes/mhRoutes/users/users.controller.js
+index 528518d..44e6454 100644
+--- a/src/routes/mhRoutes/users/users.controller.js
++++ b/src/routes/mhRoutes/users/users.controller.js
+@@ -4,7 +4,7 @@ import protobuf from "protobufjs";
+ 
+ import sqlite3 from "sqlite3";
+ 
+-import config from "../../../../config.json" with { type: "json" };
++import config from "../../../../src/thumbsons-config.js";
+ 
+ const db = new sqlite3.Database(
+   config.dataDirectory + "/users.db",
+diff --git a/src/routes/proxyRoutes/identity/identity.controller.js b/src/routes/proxyRoutes/identity/identity.controller.js
+index 33a93ef..ed330eb 100644
+--- a/src/routes/proxyRoutes/identity/identity.controller.js
++++ b/src/routes/proxyRoutes/identity/identity.controller.js
+@@ -6,7 +6,7 @@ import crypto from "crypto";
+ 
+ import sqlite3 from "sqlite3";
+ 
+-import config from "../../../../config.json" with { type: "json" };
++import config from "../../../../src/thumbsons-config.js";
+ 
+ const db = new sqlite3.Database(
+   config.dataDirectory + "/users.db",
+diff --git a/src/thumbsons-config.js b/src/thumbsons-config.js
+new file mode 100644
+index 0000000..ab032e3
+--- /dev/null
++++ b/src/thumbsons-config.js
+@@ -0,0 +1,58 @@
++// The Thumbsons: where the server keeps its settings, log and saves (GPL-3.0, like the rest of this server).
++//
++// The app runs this server from inside its bundle, which stays read-only. So the config comes from the file named
++// by THUMBSONS_SERVER_CONFIG, in the player's data folder, and the log goes beside it. Without that variable,
++// both stay where upstream keeps them: config.json in the server's folder, latest.log in the working folder.
++import fs from "fs";
++import path from "path";
++import sqlite3 from "sqlite3";
++import { fileURLToPath } from "url";
++
++export const serverRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
++export const configPath = process.env.THUMBSONS_SERVER_CONFIG || path.join(serverRoot, "config.json");
++export const logPath = process.env.THUMBSONS_SERVER_CONFIG
++  ? path.join(path.dirname(configPath), "latest.log")
++  : "latest.log";
++
++const config = JSON.parse(fs.readFileSync(configPath, "utf8"));
++export default config;
++
++// The server records each player's save files by full path in users.db (LandSavePath, CurrencySavePath) the first
++// time it saves them, and uses those paths from then on. A data folder that was copied or moved would keep reading
++// and writing the files in the folder it came from. So before the server listens, every stored path is pointed at
++// this data folder, the way the server itself makes them: <dataDirectory>/<MayhemId>/<MayhemId>.land (.currency).
++export function keepSavesInDataDirectory(dataDirectory, log) {
++  return new Promise((resolve) => {
++    // Its own connection: index.js closes the one it creates the table with.
++    const db = new sqlite3.Database(path.join(dataDirectory, "users.db"), sqlite3.OPEN_READWRITE, (openError) => {
++      if (openError) resolve(0); // no database yet: no players
++    });
++    db.configure("busyTimeout", 5000);
++    const done = (n) => db.close(() => resolve(n));
++    db.all("SELECT MayhemId, LandSavePath, CurrencySavePath FROM UserData", (error, rows) => {
++      if (error || !rows) return done(0); // a new database has no players yet
++      const fixes = [];
++      for (const row of rows) {
++        const id = String(row.MayhemId ?? "");
++        if (!/^[A-Za-z0-9_-]+$/.test(id)) continue;
++        const own = (stored, ext) => {
++          if (!stored) return stored; // not saved yet: the server fills it in on the first save
++          const here = `${dataDirectory}/${id}/${id}${ext}`;
++          return path.resolve(stored) === path.resolve(here) ? stored : here;
++        };
++        const land = own(row.LandSavePath, ".land");
++        const currency = own(row.CurrencySavePath, ".currency");
++        if (land !== row.LandSavePath || currency !== row.CurrencySavePath) fixes.push([land, currency, row.MayhemId]);
++      }
++      if (fixes.length === 0) return done(0);
++      let left = fixes.length;
++      for (const fix of fixes)
++        db.run("UPDATE UserData SET LandSavePath = ?, CurrencySavePath = ? WHERE MayhemId = ?", fix, (e) => {
++          if (e) log(2, "Saves: couldn't point a player's saves at this data folder: " + e.message);
++          if (--left > 0) return;
++          log(1, "Saves: pointed " + fixes.length + " player(s) at the saves in " + dataDirectory);
++          done(fixes.length);
++        });
++    });
++  });
++}
+diff --git a/src/thumbsons-content.js b/src/thumbsons-content.js
+new file mode 100644
+index 0000000..3e8d3f4
+--- /dev/null
++++ b/src/thumbsons-content.js
+@@ -0,0 +1,160 @@
++// The Thumbsons: the game's content packages, and which requests the server answers (GPL-3.0, like the rest of
++// this server).
++//
++// Packages are served from the content folder (config.localDlcFolder). Downloads happen only when the player has
++// switched them on (config.thumbsonsContentDownloads). Then a package the folder doesn't have is fetched from
++// the content server (config.thumbsonsContentOrigin) the first time the game asks for it:
++//   - it is saved in full under a temporary name, then renamed, so a half-downloaded file is never served
++//   - it is served from the folder from then on
++//   - a package the content server doesn't have is remembered (config.thumbsonsContentMisses), so it isn't
++//     asked for again on every launch
++// With downloads off, this is a plain static folder and nothing is fetched.
++import crypto from "crypto";
++import express from "express";
++import fs from "fs";
++import http from "http";
++import https from "https";
++import path from "path";
++
++// The server listens on 127.0.0.1 only. A web page can still reach it through a name it controls that resolves
++// to 127.0.0.1 (DNS rebinding), so requests must also be addressed to this computer by name.
++export function onlyLocalHosts(log) {
++  const allowed = /^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/i;
++  return (req, res, next) => {
++    if (allowed.test(req.headers.host || "")) return next();
++    log(1, "Refused a request for another host: " + JSON.stringify(String(req.headers.host || "").slice(0, 80)));
++    res.status(421).send("Misdirected request");
++  };
++}
++
++// A relative package path the game may ask for: plain names separated by single slashes, nothing hidden and no
++// dot segments.
++export function safePath(urlPath) {
++  let rel;
++  try {
++    rel = decodeURIComponent(urlPath).replace(/^\/+/, "");
++  } catch {
++    return null;
++  }
++  if (rel.length === 0 || rel.length > 400 || !/^[A-Za-z0-9._\-\/]+$/.test(rel)) return null;
++  if (rel.split("/").some((part) => part === "" || part.startsWith("."))) return null;
++  return rel;
++}
++
++const kIdleMs = 60000; // give up on a download that sends nothing for this long
++
++// One GET, with no redirects (the caller treats any answer but 2xx, 403 and 404 as a failure). This uses Node's http
++// client, not fetch: when a content server closes the connection right after a package that is still being written
++// to disk, fetch's parser (undici, in Node 22) throws an assertion that ends the whole server.
++function get(url, signal) {
++  return new Promise((resolve, reject) => {
++    const client = url.protocol === "https:" ? https : http;
++    const request = client.get(url, { headers: { "accept-encoding": "identity" }, signal }, resolve);
++    request.on("error", reject);
++  });
++}
++
++export function contentRoute(config, log) {
++  const root = path.resolve(config.localDlcFolder);
++  const router = express.Router();
++  router.use(express.static(root));
++
++  const origin = config.thumbsonsContentOrigin;
++  if (config.thumbsonsContentDownloads !== true || typeof origin !== "string" || !/^https?:\/\/[^/]+\/(.*\/)?$/.test(origin)) {
++    log(0, "Content: served from " + root + " (downloads off)");
++    return router;
++  }
++  log(1, "Content: served from " + root + "; missing packages are downloaded from " + origin);
++
++  const missesFile = config.thumbsonsContentMisses;
++  let misses = new Set();
++  try {
++    if (missesFile) misses = new Set(JSON.parse(fs.readFileSync(missesFile, "utf8")));
++  } catch {
++    misses = new Set();
++  }
++  const saveMisses = () => {
++    if (!missesFile) return;
++    const tmp = missesFile + ".tmp";
++    fs.writeFileSync(tmp, JSON.stringify([...misses].sort(), null, 1) + "\n");
++    fs.renameSync(tmp, missesFile);
++  };
++
++  const inFlight = new Map(); // package path -> Promise<boolean>, so requests at the same time share a download
++
++  async function download(rel, dest) {
++    const abort = new AbortController();
++    let idle = setTimeout(() => abort.abort(), kIdleMs);
++    const stillGoing = () => {
++      clearTimeout(idle);
++      idle = setTimeout(() => abort.abort(), kIdleMs);
++    };
++    const tmp = dest + ".part-" + crypto.randomBytes(6).toString("hex");
++    try {
++      const response = await get(new URL(rel, origin), abort.signal);
++      const status = response.statusCode;
++      if (status === 404 || status === 403) {
++        response.resume();
++        misses.add(rel);
++        saveMisses();
++        log(1, "Content: the content server doesn't have " + rel);
++        return false;
++      }
++      if (status < 200 || status > 299) {
++        response.resume();
++        throw new Error("HTTP " + status);
++      }
++      await fs.promises.mkdir(path.dirname(dest), { recursive: true });
++      let size = 0;
++      let head = Buffer.alloc(0);
++      const file = await fs.promises.open(tmp, "w", 0o644);
++      try {
++        for await (const chunk of response) {
++          stillGoing();
++          await file.write(chunk);
++          if (head.length < 4) head = Buffer.concat([head, Buffer.from(chunk.subarray(0, 4))]);
++          size += chunk.length;
++        }
++        await file.sync();
++      } finally {
++        await file.close();
++      }
++      if (!response.complete) throw new Error("the connection closed before the end of the package");
++      const expected = Number(response.headers["content-length"]);
++      if (!response.headers["content-encoding"] && expected > 0 && size !== expected)
++        throw new Error("incomplete download (" + size + " of " + expected + " bytes)");
++      if (rel.endsWith(".zip") && head.subarray(0, 2).toString("latin1") !== "PK")
++        throw new Error("what came back isn't a zip file");
++      await fs.promises.rename(tmp, dest);
++      log(0, "Content: downloaded " + rel + " (" + size + " bytes)");
++      return true;
++    } catch (error) {
++      await fs.promises.rm(tmp, { force: true });
++      throw abort.signal.aborted ? new Error("nothing arrived for " + kIdleMs / 1000 + " seconds") : error;
++    } finally {
++      clearTimeout(idle);
++    }
++  }
++
++  router.use(async (req, res, next) => {
++    if (req.method !== "GET" && req.method !== "HEAD") return next();
++    const rel = safePath(req.path);
++    if (!rel) return next();
++    const dest = path.join(root, rel);
++    if (!dest.startsWith(root + path.sep)) return next();
++    if (misses.has(rel)) return next();
++    let pending = inFlight.get(rel);
++    if (!pending) {
++      pending = download(rel, dest).finally(() => inFlight.delete(rel));
++      inFlight.set(rel, pending);
++    }
++    try {
++      if (!(await pending)) return next();
++      res.sendFile(dest);
++    } catch (error) {
++      log(2, "Content: couldn't download " + rel + ": " + error.message);
++      res.status(502).send("Content download failed");
++    }
++  });
++  return router;
++}
+diff --git a/src/util/debugUtil.js b/src/util/debugUtil.js
+index 6425e8b..6c13511 100644
+--- a/src/util/debugUtil.js
++++ b/src/util/debugUtil.js
+@@ -1,6 +1,7 @@
+ import chalk from 'chalk';
+ 
+ import fs from "fs";
++import { logPath } from "../thumbsons-config.js";
+ 
+ export async function debugWithTime(level, message) {
+   const currentTime = new Date().toLocaleTimeString("nb-NO", { hour12: false });
+@@ -17,5 +18,5 @@ export async function debugWithTime(level, message) {
+       break;
+   }
+ 
+-  fs.appendFileSync("latest.log", `[${currentTime}] ${message}\n`);
++  fs.appendFileSync(logPath, `[${currentTime}] ${message}\n`);
+ }

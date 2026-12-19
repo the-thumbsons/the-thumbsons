@@ -1,0 +1,22 @@
+# EA's game, unpacked and decompiled for study. Never goes in the repo.
+/work/
+
+# Build output: the app bundle and its icon set (host/package/make_app.sh makes them).
+/dist/
+
+# Fetched by tools/get_deps.sh at the pinned commits, with deps/patches applied. Its build/ folder is inside.
+/mcpelauncher/
+
+# Binaries copied from another app. third_party/angle/README.md says where from.
+/third_party/angle/*.dylib
+
+# Screenshots of the game are test evidence only. They show EA's art, so they stay on this Mac.
+/docs/screens/*
+!/docs/screens/app-icon.png
+
+.DS_Store
+*.log
+__pycache__/
+
+# The save server at the pinned commit with deps/patches applied (tools/get_deps.sh). Bundled into the app.
+/third_party/gameserver-reborn/
