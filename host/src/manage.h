@@ -49,9 +49,25 @@ Content content();
 std::string cleanLog();
 std::string maskSecrets(const std::string& text);  // the masking cleanLog() applies, for tests
 
+// Importing a town: findTown() finds the town in what the player chose (a .land file, or a zip or folder holding
+// exactly one) and checks it the way the server reads towns (Backend::checkTown). It keeps a copy beside the saves
+// folder, so the player's file stays where it is. importTown() then backs up the town as it is and puts that copy in
+// its place: the player's town file, or, before the first session, saves/.imported-town.land, which the server makes
+// the new player's town the first time the game asks for it. Only while the game and the server aren't running.
+// Only the town: the donuts and money stay as they are.
+struct TownFile {
+    std::string from;  // the file or folder the player chose
+    int level = 0;
+    int buildings = 0;
+};
+bool findTown(const std::string& input, TownFile& town, std::string& error);
+// `waiting` says it went to saves/.imported-town.land (there's no town yet).
+bool importTown(bool& waiting, std::string& error);
+void forgetTown();  // the player said no: findTown's copy goes
+
 // Something to do once the game has quit.
 struct Pending {
-    enum Kind { NONE, RESTORE, SET_UP_AGAIN } kind = NONE;
+    enum Kind { NONE, RESTORE, SET_UP_AGAIN, IMPORT_TOWN } kind = NONE;
     std::string backup;  // for RESTORE
 };
 void request(const Pending& p);

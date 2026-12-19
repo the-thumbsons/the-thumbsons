@@ -372,3 +372,86 @@ void Backend::stop() {
     kill(g_pid, SIGKILL);
     waitExit(1000);
 }
+
+// Runs the server's town checker (src/thumbsons-town.js) on FILE with the app's node: one line of JSON back.
+bool Backend::checkTown(const std::string& file, TownCheck& out, std::string& error) {
+    out = TownCheck{};
+    std::string node = findNode(), server = findServer();
+    if(node.empty() || server.empty() || !readable(server + "src/thumbsons-town.js")) {
+        error = "The built-in server's town checker is missing.";
+        return false;
+    }
+    int fds[2];
+    if(pipe(fds) != 0) {
+        error = std::string("Can't check the town: ") + strerror(errno);
+        return false;
+    }
+    posix_spawn_file_actions_t fa;
+    posix_spawn_file_actions_init(&fa);
+    posix_spawn_file_actions_addopen(&fa, 0, "/dev/null", O_RDONLY, 0);
+    posix_spawn_file_actions_adddup2(&fa, fds[1], 1);
+    posix_spawn_file_actions_addopen(&fa, 2, "/dev/null", O_WRONLY, 0);
+    posix_spawn_file_actions_addchdir_np(&fa, server.c_str());
+    posix_spawnattr_t attr;
+    posix_spawnattr_init(&attr);
+    posix_spawnattr_setflags(&attr, POSIX_SPAWN_CLOEXEC_DEFAULT);
+    std::vector<std::string> env;
+    for(char** e = environ; *e; e++)
+        if(strncmp(*e, "NODE_", 5) != 0)
+            env.push_back(*e);
+    std::vector<char*> envp;
+    for(auto& e : env)
+        envp.push_back((char*)e.c_str());
+    envp.push_back(nullptr);
+    std::vector<std::string> argv = {node, "src/thumbsons-town.js", "check", file};
+    std::vector<char*> argp;
+    for(auto& a : argv)
+        argp.push_back((char*)a.c_str());
+    argp.push_back(nullptr);
+    pid_t pid = -1;
+    int rc = posix_spawn(&pid, node.c_str(), &fa, &attr, argp.data(), envp.data());
+    posix_spawn_file_actions_destroy(&fa);
+    posix_spawnattr_destroy(&attr);
+    close(fds[1]);
+    if(rc != 0) {
+        close(fds[0]);
+        error = std::string("Can't check the town: ") + strerror(rc);
+        return false;
+    }
+    // Read its answer, for 15 seconds at most.
+    std::string text;
+    fcntl(fds[0], F_SETFL, O_NONBLOCK);
+    auto end = std::chrono::steady_clock::now() + std::chrono::seconds(15);
+    int status = 0;
+    bool exited = false;
+    while(std::chrono::steady_clock::now() < end) {
+        char buf[4096];
+        ssize_t n;
+        while((n = read(fds[0], buf, sizeof(buf))) > 0)
+            text.append(buf, n);
+        if(waitpid(pid, &status, WNOHANG) == pid) {
+            exited = true;
+            while((n = read(fds[0], buf, sizeof(buf))) > 0)
+                text.append(buf, n);
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    close(fds[0]);
+    if(!exited) {
+        kill(pid, SIGKILL);
+        waitpid(pid, &status, 0);
+        error = "Checking the town took too long.";
+        return false;
+    }
+    nlohmann::json j = nlohmann::json::parse(text, nullptr, false);
+    if(!j.is_object() || !j.contains("ok")) {
+        error = "The town checker gave no answer.";
+        return false;
+    }
+    out.ok = j.value("ok", false);
+    out.level = j.value("level", 0);
+    out.buildings = j.value("buildings", 0);
+    out.problem = j.value("error", std::string());
+    return true;
+}

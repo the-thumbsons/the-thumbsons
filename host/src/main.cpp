@@ -88,6 +88,7 @@ struct Args {
                                      // --setup-from's file dropped on it
     bool listBackups = false;      // print the town's backups, then exit
     std::string restoreBackup;     // put this backup back as the town (only while the app isn't running), then exit
+    std::string importTown;        // import this town file (or zip or folder with one), the same way; then exit
     bool checkFiles = false;       // check the installed game against the kept copy, then exit
     bool setUpAgain = false;       // set the game file aside (only while the app isn't running), then exit
     std::string saveLog;           // write the logs with keys taken out to this file, then exit
@@ -147,6 +148,8 @@ Args parseArgs(int argc, char** argv) {
             a.listBackups = true;
         } else if(s == "--restore-backup" && i + 1 < argc) {
             a.restoreBackup = argv[++i];
+        } else if(s == "--import-town" && i + 1 < argc) {
+            a.importTown = argv[++i];
         } else if(s == "--check-files") {
             a.checkFiles = true;
         } else if(s == "--set-up-again") {
@@ -370,6 +373,20 @@ int main(int argc, char** argv) {
             return 1;
         }
         printf("Restored the town from backups/%s. The town as it was is kept as another backup.\n", args.restoreBackup.c_str());
+        return 0;
+    }
+    if(!args.importTown.empty()) {
+        if(thumbsonsRunning())
+            return 1;
+        Manage::TownFile town;
+        std::string error;
+        bool waiting = false;
+        if(!Manage::findTown(args.importTown, town, error) || !Manage::importTown(waiting, error)) {
+            fprintf(stderr, "Couldn't import the town: %s\n", error.c_str());
+            return 1;
+        }
+        printf("Imported the town (level %d, %d buildings)%s. The town as it was is kept as a backup.\n", town.level,
+               town.buildings, waiting ? ": it becomes your town on the first session" : "");
         return 0;
     }
     if(!args.setupFrom.empty()) {

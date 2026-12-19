@@ -1066,12 +1066,57 @@ void deleteGameFromLauncher(ThumbsonsPanel* p) {
 
 nlohmann::json manageState();
 
+bool g_manageFromLauncher = false;  // Manage is open over the launcher, not over the game: its changes happen at once
+
+// Importing a town (Manage::findTown, importTown), from the launcher or Manage. `now`: nothing is running, so it
+// happens at once; otherwise the app quits first (Manage::Pending::IMPORT_TOWN). Returns 1 imported, 2 waiting for
+// the quit, 0 not (refused, cancelled or failed; the log says which).
+int importTownAnswer(NSWindow* over, const std::string& path, bool now);
+int g_lastImport = -1;  // for tests: what the last import came to
+int importTownAsk(NSWindow* over, const std::string& path, bool now) {
+    return g_lastImport = importTownAnswer(over, path, now);
+}
+int importTownAnswer(NSWindow* over, const std::string& path, bool now) {
+    Manage::TownFile town;
+    std::string error;
+    if(!Manage::findTown(path, town, error)) {
+        Log::info("Thumbsons", "Import: not a town: %s", error.c_str());
+        if(!g_autoConfirm)
+            MacUI::alert("This isn't a town", error, {"OK"});
+        return 0;
+    }
+    std::string title = "Import this town (level " + std::to_string(town.level) + ")?";
+    std::string kept = "Your town as it is now is kept as a backup. Donuts and money stay as they are.";
+    if(!confirm(over, title, now ? kept : "The Thumbsons quits, then puts it in place of your town. " + kept,
+                now ? "Import" : "Quit and Import")) {
+        Manage::forgetTown();
+        return 0;
+    }
+    if(!now) {
+        Manage::request({Manage::Pending::IMPORT_TOWN, ""});
+        return 2;
+    }
+    bool waiting = false;
+    if(!Manage::importTown(waiting, error)) {
+        Log::error("Thumbsons", "Import: %s", error.c_str());
+        if(!g_autoConfirm)
+            MacUI::alert("The town wasn't imported", error, {"OK"});
+        return 0;
+    }
+    Log::info("Thumbsons", "Import: imported a town (level %d, %d buildings)%s", town.level, town.buildings,
+              waiting ? "; it becomes the town on the first session" : "");
+    return 1;
+}
+
 // The launcher's Settings: Manage The Thumbsons over the launcher, the window the app menu opens once the game is up.
 // A restore or Set Up Again chosen there runs right away, since nothing is running yet; then the launcher shows what's
 // true now.
 int g_settingsRuns = 0;  // for tests: how many times the launcher's Settings came back
 void settingsFromLauncher(ThumbsonsPanel* p) {
-    if(std::string shown = MacUI::showManage(); !shown.empty())
+    g_manageFromLauncher = true;
+    std::string shown = MacUI::showManage();
+    g_manageFromLauncher = false;
+    if(!shown.empty())
         Log::info("Thumbsons", "Manage window showed: %s", shown.c_str());
     if(std::string done = Manage::runRequested(); !done.empty())
         Log::info("Thumbsons", "Launcher: %s", done.c_str());
@@ -1104,9 +1149,21 @@ ThumbsonsPanel* launcherPanel(bool offscreen, bool setUp) {
     p.web.onHover = ^(BOOL over) {
       [weak call:@"hover" args:A((bool)over)];
     };
-    if(!setUp)  // once set up, a file dropped on it does nothing
+    if(!setUp)
         p.web.onDrop = ^(NSArray<NSString*>* paths) {
+          if(paths.count == 1 && [paths[0].pathExtension.lowercaseString isEqualToString:@"land"]) {
+              [weak call:@"failed" args:A("That's a town. Add your game first, then drop your town here.")];
+              return;
+          }
           startSetup(weak, toPaths(paths));
+        };
+    else  // once set up, a town dropped on it is imported
+        p.web.onDrop = ^(NSArray<NSString*>* paths) {
+          ThumbsonsPanel* panel = weak;
+          if(!panel || panel.busy || paths.count != 1)
+              return;
+          if(importTownAsk(panel.window, str(paths[0]), true) == 1)
+              [panel call:@"imported" args:A(manageState())];
         };
     p.onMessage = ^(NSDictionary* m) {
       ThumbsonsPanel* panel = weak;
@@ -1211,13 +1268,34 @@ ThumbsonsPanel* managePanel(bool offscreen) {
           bool known = false;
           for(auto& b : Manage::backups())
               known = known || b.name == name;
+          bool now = g_manageFromLauncher;
           if(known && confirm(panel.window, "Restore the town from " + backupWhen(name) + "?",
-                              "The Thumbsons quits, then puts that backup back as your town. Your town as it is now "
-                              "is kept as another backup. Open The Thumbsons again to play the restored town.",
-                              "Quit and Restore")) {
+                              now ? "That backup becomes your town. Your town as it is now is kept as another backup."
+                                  : "The Thumbsons quits, then puts that backup back as your town. Your town as it is "
+                                    "now is kept as another backup. Open The Thumbsons again to play the restored town.",
+                              now ? "Restore" : "Quit and Restore")) {
               Manage::request({Manage::Pending::RESTORE, name});
               [panel finish:2];
           }
+      } else if(what == "import") {
+          NSOpenPanel* open = [NSOpenPanel openPanel];
+          open.canChooseFiles = YES;
+          open.canChooseDirectories = YES;
+          open.allowsMultipleSelection = NO;
+          open.message = @"Choose a town: a .land file, or a zip or folder with one in it";
+          open.prompt = @"Import";
+          [open beginSheetModalForWindow:panel.window
+                       completionHandler:^(NSModalResponse r) {
+                         if(r != NSModalResponseOK || !open.URL.path)
+                             return;
+                         int done = importTownAsk(panel.window, str(open.URL.path), g_manageFromLauncher);
+                         if(done == 2) {
+                             [panel finish:2];
+                         } else if(done == 1) {
+                             [panel call:@"render" args:A(manageState())];
+                             [panel call:@"noted" args:A("backupNote", "Imported. Your town as it was is in the list.")];
+                         }
+                       }];
       } else if(what == "downloads") {
           bool on = [m[@"on"] respondsToSelector:@selector(boolValue)] && [m[@"on"] boolValue];
           Settings::setContentDownloads(on, error);
@@ -1488,6 +1566,18 @@ std::string MacUI::testLauncherWindow(const std::string& pngPrefix) {
         g_manageForTest = false;
         text += g_settingsRuns > before ? "\nSettings: Manage opened over the launcher, and the launcher came back\n"
                                         : "\nSettings: Manage did NOT open and come back\n";
+        // THUMBSONS_TEST_TOWN: a town dropped on the launcher, the question answered yes by itself.
+        if(const char* town = getenv("THUMBSONS_TEST_TOWN"); town && *town && p.web.onDrop) {
+            g_autoConfirm = true;
+            g_lastImport = -1;
+            p.web.onDrop(@[ ns(town) ]);
+            spinUntil(^BOOL { return NO; }, 0.5);
+            g_autoConfirm = false;
+            snapshotTo(p, pngPrefix + "-imported.png");
+            text += std::string("Town dropped: ") +
+                    (g_lastImport == 1 ? "imported" : g_lastImport == 0 ? "not imported" : "nothing happened") + "\n" +
+                    pageText(p);
+        }
         [p.web.configuration.userContentController removeScriptMessageHandlerForName:@"thumbsons"];
         [p.window orderOut:nil];
         return text;

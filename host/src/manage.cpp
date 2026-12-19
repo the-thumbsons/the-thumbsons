@@ -1,4 +1,6 @@
 #include "manage.h"
+#include "apk/zip.h"
+#include "backend.h"
 #include "host_paths.h"
 #include "saves.h"
 #include <algorithm>
@@ -21,6 +23,54 @@ const char* kSignature = ".thumbsons-signature";  // saves.cpp's note of what a 
 const char* kOlderSignature = ".springfield-signature";  // the same note, from before the app's new name
 
 Pending g_pending;
+
+const long long kMaxTown = 10LL * 1024 * 1024;  // the server's own limit for a town
+const char* kIncoming = ".import-incoming.land";  // findTown's copy, beside the saves folder
+const char* kWaiting = ".imported-town.land";     // in saves/: the town of a player who hasn't played yet
+const std::regex kPlayerId(R"([A-Za-z0-9_-]+)");
+
+fs::path incomingTown() {
+    return fs::path(HostPaths::root()) / kIncoming;
+}
+
+bool endsWithLand(const std::string& name) {
+    if(name.size() < 6)
+        return false;
+    std::string end = name.substr(name.size() - 5);
+    std::transform(end.begin(), end.end(), end.begin(), ::tolower);
+    return end == ".land";
+}
+
+// Hidden files, and the copies macOS adds to zips (__MACOSX/, ._name), are never towns.
+bool hiddenPath(const std::string& path) {
+    std::stringstream parts(path);
+    std::string part;
+    while(std::getline(parts, part, '/'))
+        if(!part.empty() && (part[0] == '.' || part == "__MACOSX"))
+            return true;
+    return false;
+}
+
+// The towns in saves/: <id>/<id>.land.
+std::vector<std::string> playerTowns() {
+    std::vector<std::string> ids;
+    fs::path saves = fs::path(HostPaths::root()) / "saves";
+    std::error_code ec;
+    for(auto& e : fs::directory_iterator(saves, ec)) {
+        std::string n = e.path().filename().string();
+        if(n != "backups" && std::regex_match(n, kPlayerId) && e.is_directory(ec) &&
+           fs::is_regular_file(e.path() / (n + ".land"), ec))
+            ids.push_back(n);
+    }
+    return ids;
+}
+
+std::string shortName(const std::string& p) {
+    std::string s = p;
+    while(s.size() > 1 && s.back() == '/')
+        s.pop_back();
+    return fs::path(s).filename().string();
+}
 
 long long sizeOf(const fs::path& p) {
     long long n = 0;
@@ -124,6 +174,139 @@ bool restore(const std::string& name, std::string& error) {
     }
     fs::remove_all(incoming, ec);
     fs::remove_all(outgoing, ec);
+    return true;
+}
+
+bool findTown(const std::string& input, TownFile& town, std::string& error) {
+    town = TownFile{};
+    town.from = input;
+    fs::path staged = incomingTown();
+    std::error_code ec;
+    fs::remove(staged, ec);
+    std::string name = shortName(input);
+    std::string bytes;
+    if(fs::is_directory(input, ec)) {
+        std::vector<fs::path> found;
+        for(auto it = fs::recursive_directory_iterator(input, fs::directory_options::skip_permission_denied, ec);
+            !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
+            std::string rel = fs::relative(it->path(), input, ec).string();
+            if(it->is_regular_file(ec) && endsWithLand(rel) && !hiddenPath(rel))
+                found.push_back(it->path());
+        }
+        if(found.empty()) {
+            error = "There's no town (a .land file) in " + name + ".";
+            return false;
+        }
+        if(found.size() > 1) {
+            error = name + " holds " + std::to_string(found.size()) + " towns. Choose one of its .land files.";
+            return false;
+        }
+        if(fs::file_size(found[0], ec) > (uintmax_t)kMaxTown) {
+            error = "The file is too big to be a town.";
+            return false;
+        }
+        std::ifstream f(found[0], std::ios::binary);
+        bytes.assign(std::istreambuf_iterator<char>(f), {});
+    } else if(fs::is_regular_file(input, ec)) {
+        char head[4] = {};
+        {
+            std::ifstream f(input, std::ios::binary);
+            f.read(head, 4);
+        }
+        if(memcmp(head, "PK\x03\x04", 4) == 0) {
+            std::string zipError;
+            auto zip = Apk::Zip::openFile(input, zipError);
+            if(!zip) {
+                error = name + " can't be read as a zip file (" + zipError + ").";
+                return false;
+            }
+            std::vector<const Apk::ZipEntry*> found;
+            for(auto& e : zip->entries())
+                if(endsWithLand(e.name) && !hiddenPath(e.name))
+                    found.push_back(&e);
+            if(found.empty()) {
+                error = "There's no town (a .land file) in " + name + ".";
+                return false;
+            }
+            if(found.size() > 1) {
+                error = name + " holds " + std::to_string(found.size()) + " towns. Unzip it and choose one of its .land files.";
+                return false;
+            }
+            if(found[0]->size > (uint64_t)kMaxTown) {
+                error = "The file is too big to be a town.";
+                return false;
+            }
+            if(!zip->read(*found[0], bytes, zipError)) {
+                error = "The town in " + name + " can't be read (" + zipError + ").";
+                return false;
+            }
+        } else {
+            if(fs::file_size(input, ec) > (uintmax_t)kMaxTown) {
+                error = "The file is too big to be a town.";
+                return false;
+            }
+            std::ifstream f(input, std::ios::binary);
+            bytes.assign(std::istreambuf_iterator<char>(f), {});
+        }
+    } else {
+        error = "There's nothing at " + name + ".";
+        return false;
+    }
+    fs::create_directories(staged.parent_path(), ec);  // a new install has no data folder yet
+    {
+        std::ofstream out(staged, std::ios::binary | std::ios::trunc);
+        out.write(bytes.data(), (std::streamsize)bytes.size());
+        if(!out) {
+            fs::remove(staged, ec);
+            error = "Can't copy the town into the data folder.";
+            return false;
+        }
+    }
+    Backend::TownCheck check;
+    if(!Backend::checkTown(staged.string(), check, error) || !check.ok) {
+        if(error.empty())
+            error = name + ": " + check.problem;
+        fs::remove(staged, ec);
+        return false;
+    }
+    town.level = check.level;
+    town.buildings = check.buildings;
+    return true;
+}
+
+void forgetTown() {
+    std::error_code ec;
+    fs::remove(incomingTown(), ec);
+}
+
+bool importTown(bool& waiting, std::string& error) {
+    waiting = false;
+    fs::path staged = incomingTown();
+    fs::path saves = fs::path(HostPaths::root()) / "saves";
+    std::error_code ec;
+    if(!fs::is_regular_file(staged, ec)) {
+        error = "There's no town to import.";
+        return false;
+    }
+    std::vector<std::string> towns = playerTowns();
+    if(towns.size() > 1) {
+        error = "There's more than one town here, so it isn't clear which one to replace.";
+        return false;
+    }
+    Saves::backup("before importing a town");
+    fs::path dest;
+    if(towns.empty()) {
+        waiting = true;
+        fs::create_directories(saves, ec);
+        dest = saves / kWaiting;
+    } else {
+        dest = saves / towns[0] / (towns[0] + ".land");
+    }
+    fs::rename(staged, dest, ec);  // one step: the town is the old one or the new one, never half of each
+    if(ec) {
+        error = "Can't put the town in place: " + ec.message();
+        return false;
+    }
     return true;
 }
 
@@ -256,6 +439,13 @@ std::string runRequested() {
     case Pending::RESTORE:
         return restore(p.backup, error) ? "Restored the town from backups/" + p.backup
                                         : "Couldn't restore backups/" + p.backup + ": " + error;
+    case Pending::IMPORT_TOWN: {
+        bool waiting = false;
+        return importTown(waiting, error) ? std::string("Imported a town") +
+                                                (waiting ? ": it becomes the town on the first session" : "") +
+                                                "; the town as it was is in backups"
+                                          : "Couldn't import the town: " + error;
+    }
     case Pending::SET_UP_AGAIN:
         return setUpAgain(where, error) ? "Moved the game file and its setup aside, into " + where +
                                               ": the next launch asks for a copy of the game"

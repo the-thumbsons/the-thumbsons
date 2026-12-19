@@ -221,7 +221,7 @@ const char* const kSetupBody = R"HTML(
 </section>
 <section id="welcome" hidden>
   <h1>Welcome back</h1>
-  <p>Your town is on this Mac, backed up before and after every session.</p>
+  <p id="welcomeLine">Your town is on this Mac, backed up before and after every session.</p>
   <div class="facts">
     <div><span>Last backup</span><b id="lastBackup"></b></div>
     <div><span>Game</span><b id="gameSize"></b><button id="deleteGame" onclick="post({do:'deletegame'})">Delete…</button></div>
@@ -291,6 +291,8 @@ function welcome(s) {
 }
 // After Settings closes: what's true now, if Welcome back is showing.
 function refresh(s) { if (stage === 'welcome') welcome(s); }
+// After a town was dropped and imported.
+function imported(s) { refresh(s); $('welcomeLine').textContent = 'Town imported. Your town as it was is in the backups.'; }
 // After Delete: the page a new player sees.
 function fresh() {
   stage = 'start';
@@ -313,9 +315,9 @@ const char* const kManageBody = R"HTML(
 <section id="all">
   <div class="card tall">
     <h2>Your town</h2>
-    <p>Your town is backed up by itself before and after each session, and the newest 20 backups are kept.</p>
+    <p>Your town is backed up by itself before and after each session, and the newest 20 backups are kept. Import a Town takes a town from elsewhere: a .land file, or a zip or folder with one in it.</p>
     <div class="list" id="backups"></div>
-    <div class="buttons"><button onclick="post({do:'backup'})">Back Up Now</button><span class="small" id="backupNote"></span></div>
+    <div class="buttons"><button onclick="post({do:'backup'})">Back Up Now</button><button onclick="post({do:'import'})">Import a Town…</button><span class="small" id="backupNote"></span></div>
   </div>
   <div class="card">
     <h2>The game's content</h2>

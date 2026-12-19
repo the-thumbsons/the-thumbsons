@@ -129,19 +129,21 @@ index ff27ac7..8a18bc2 100644
  const router = Router();
  
 diff --git a/src/routes/mhRoutes/games/games.controller.js b/src/routes/mhRoutes/games/games.controller.js
-index 8e21a43..e614393 100644
+index 8e21a43..cef4e66 100644
 --- a/src/routes/mhRoutes/games/games.controller.js
 +++ b/src/routes/mhRoutes/games/games.controller.js
-@@ -6,7 +6,7 @@ import fs from "fs";
+@@ -6,7 +6,9 @@ import fs from "fs";
  import sqlite3 from "sqlite3";
  import { v4 as uuidv4 } from "uuid";
  
 -import config from "../../../../config.json" with { type: "json" };
 +import config from "../../../../src/thumbsons-config.js";
++import { adoptImportedTown } from "../../../../src/thumbsons-town.js";
++import { debugWithTime } from "../../../util/debugUtil.js";
  
  const db = new sqlite3.Database(
    config.dataDirectory + "/users.db",
-@@ -152,7 +152,7 @@ router.post(
+@@ -152,7 +154,7 @@ router.post(
  
              let message = WholeLandTokenResponse.create({
                token: newWholeLandToken,
@@ -150,7 +152,7 @@ index 8e21a43..e614393 100644
              });
              res.type("application/x-protobuf"); // Make sure the client knows it's protobuf
              res.send(WholeLandTokenResponse.encode(message).finish());
-@@ -226,7 +226,7 @@ router.get(
+@@ -226,7 +228,7 @@ router.get(
  
          let message = WholeLandTokenResponse.create({
            token: userData.WholeLandToken,
@@ -159,7 +161,7 @@ index 8e21a43..e614393 100644
          });
          res.type("application/x-protobuf"); // Make sure the client knows it's protobuf
          res.send(WholeLandTokenResponse.encode(message).finish());
-@@ -311,7 +311,7 @@ router.post(
+@@ -311,7 +313,7 @@ router.post(
              "Data.DeleteTokenResponse",
            );
  
@@ -168,7 +170,7 @@ index 8e21a43..e614393 100644
            res.type("application/x-protobuf"); // Make sure the client knows it's protobuf
            res.send(DeleteTokenResponse.encode(message).finish());
            return;
-@@ -335,7 +335,7 @@ router.post(
+@@ -335,7 +337,7 @@ router.post(
              "Data.DeleteTokenResponse",
            );
  
@@ -177,6 +179,19 @@ index 8e21a43..e614393 100644
            res.type("application/x-protobuf"); // Make sure the client knows it's protobuf
            res.send(DeleteTokenResponse.encode(message).finish());
          });
+@@ -404,7 +406,11 @@ router.get(
+           return;
+         }
+ 
+-        const savePath = userData.LandSavePath;
++        let savePath = userData.LandSavePath;
++        // The Thumbsons: a player with no town yet gets the town imported for them, if one is waiting
++        // (see thumbsons-town.js).
++        if (!savePath || !fs.existsSync(savePath) || fs.statSync(savePath).size == 0)
++          savePath = (await adoptImportedTown(config.dataDirectory, landId, db, debugWithTime)) || savePath;
+         if (
+           !savePath ||
+           savePath == "" ||
 diff --git a/src/routes/mhRoutes/users/users.controller.js b/src/routes/mhRoutes/users/users.controller.js
 index 528518d..44e6454 100644
 --- a/src/routes/mhRoutes/users/users.controller.js
@@ -432,6 +447,94 @@ index 0000000..3e8d3f4
 +    }
 +  });
 +  return router;
++}
+diff --git a/src/thumbsons-town.js b/src/thumbsons-town.js
+new file mode 100644
+index 0000000..3dd293e
+--- /dev/null
++++ b/src/thumbsons-town.js
+@@ -0,0 +1,82 @@
++// The Thumbsons: importing a town (GPL-3.0, like the rest of this server).
++//
++// A town is one protobuf file, Data.LandMessage in TappedOut.proto: <dataDirectory>/<MayhemId>/<MayhemId>.land.
++// The app checks a town file with this script before it puts it in place:
++//
++//   node src/thumbsons-town.js check FILE    -> one line of JSON: {"ok":true,"level":12,"buildings":340}
++//                                               or {"ok":false,"error":"..."}
++//
++// When the player has no town yet, the app leaves the file at <dataDirectory>/.imported-town.land, and the first
++// time the game asks for its town (GET protoland) the server moves it into place and serves it (adoptImportedTown).
++// Its "id" is the player's own once served: the GET handler sets it, so a town from another account works too.
++import fs from "fs";
++import path from "path";
++import protobuf from "protobufjs";
++import { fileURLToPath } from "url";
++
++const here = path.dirname(fileURLToPath(import.meta.url));
++const protoPath = path.resolve(here, "..", "TappedOut.proto");
++export const maxTownBytes = 10 * 1024 * 1024; // the server takes town uploads up to 10 MB
++export const importedTownName = ".imported-town.land";
++
++let landType = null;
++async function landMessage() {
++  if (!landType) landType = (await protobuf.load(protoPath)).lookupType("Data.LandMessage");
++  return landType;
++}
++
++// What the app shows before importing, or why the file isn't a town.
++export async function checkTown(bytes) {
++  if (!bytes || bytes.length === 0) return { ok: false, error: "The file is empty." };
++  if (bytes.length > maxTownBytes) return { ok: false, error: "The file is too big to be a town." };
++  let land;
++  try {
++    land = (await landMessage()).decode(bytes);
++  } catch (e) {
++    return { ok: false, error: "It isn't a Tapped Out town." };
++  }
++  const level = land.userData?.level ?? 0;
++  const buildings = land.buildingData?.length ?? 0;
++  if (!land.userData || level < 1 || (buildings === 0 && !land.innerLandData))
++    return { ok: false, error: "It isn't a Tapped Out town." };
++  return { ok: true, level, buildings };
++}
++
++// GET protoland, for a player with no town of their own: an imported town waiting in the data folder becomes theirs.
++// Returns its new path, or "" when there's none (or it can't be moved, which the log says).
++export function adoptImportedTown(dataDirectory, landId, db, log) {
++  const waiting = path.join(dataDirectory, importedTownName);
++  if (!/^[A-Za-z0-9_-]+$/.test(String(landId)) || !fs.existsSync(waiting)) return Promise.resolve("");
++  const dest = `${dataDirectory}/${landId}/${landId}.land`;
++  try {
++    fs.mkdirSync(path.dirname(dest), { recursive: true });
++    fs.renameSync(waiting, dest);
++  } catch (e) {
++    log(2, "Saves: couldn't put the imported town in place: " + e.message);
++    return Promise.resolve("");
++  }
++  return new Promise((resolve) =>
++    db.run("UPDATE UserData SET LandSavePath = ? WHERE MayhemId = ?", [dest, landId], (e) => {
++      if (e) log(2, "Saves: couldn't record the imported town: " + e.message);
++      else log(1, "Saves: the imported town is now player " + landId + "'s town");
++      resolve(dest);
++    }),
++  );
++}
++
++if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
++  const [command, file] = process.argv.slice(2);
++  if (command !== "check" || !file) {
++    console.error("usage: node thumbsons-town.js check FILE");
++    process.exit(2);
++  }
++  let result;
++  try {
++    const size = fs.statSync(file).size;
++    result = size > maxTownBytes ? await checkTown({ length: size }) : await checkTown(fs.readFileSync(file));
++  } catch (e) {
++    result = { ok: false, error: "Can't read the file." };
++  }
++  console.log(JSON.stringify(result));
++  process.exit(result.ok ? 0 : 1);
 +}
 diff --git a/src/util/debugUtil.js b/src/util/debugUtil.js
 index 6425e8b..6c13511 100644

@@ -18,5 +18,14 @@ bool owned();
 
 // Stops the server we started (no-op otherwise) and waits for it to exit.
 void stop();
+// A town file, as the server reads it (its src/thumbsons-town.js, run with the app's node). Doesn't need the server
+// running. True once the checker answered: `ok` says whether it's a town, `problem` why not.
+struct TownCheck {
+    bool ok = false;
+    int level = 0;
+    int buildings = 0;
+    std::string problem;
+};
+bool checkTown(const std::string& file, TownCheck& out, std::string& error);
 
 }  // namespace Backend

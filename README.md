@@ -26,8 +26,8 @@ server.
 - An internet connection for the first session, while the game gets its content.
 
 ## Install
-1. Download `The-Thumbsons-1.0.0.dmg` from the [releases page](../../releases). To check it, compare
-   `shasum -a 256 The-Thumbsons-1.0.0.dmg` with the `.sha256` file next to it.
+1. Download `The-Thumbsons-1.0.1.dmg` from the [releases page](../../releases). To check it, compare
+   `shasum -a 256 The-Thumbsons-1.0.1.dmg` with the `.sha256` file next to it.
 2. Open the disk image and drag The Thumbsons to Applications.
 3. Open it. The app isn't notarized by Apple, so the first time, macOS stops it:
    - macOS 15 and later: open System Settings > Privacy & Security, find the message about The Thumbsons near the
@@ -57,10 +57,17 @@ after each session, and the 20 newest backups are kept.
 **Settings**, at the top right of the launcher, opens Manage The Thumbsons, a window where you can (while you play,
 it's in the app menu, Cmd+,):
 - back up the town now, or restore a backup
+- import a town from elsewhere (see below)
 - switch content downloads on and off
 - check the files: your kept game file against EA's signature and the tested engine, and what was made from it
 - set the game up again from a new copy (your town and the content stay)
 - open the data folder, and save a log for a bug report, with keys, tokens and device IDs taken out
+
+**Importing a town.** Drop a town file on the launcher, or choose Import a Town in Settings. It takes a `.land`
+file, like the ones GameServer-Reborn's dashboard exports, or a zip or folder with exactly one in it. The file is
+checked first, the way the save server reads towns, and your file stays where it is. Your town as it is goes into
+the backups, so you can go back with Restore. Only the town comes over: your donuts and money stay as they are.
+Before your first session there's no town to replace, so the imported one becomes your town when you first play.
 
 To remove The Thumbsons, quit it and drag it to the Trash. Your town, the game file and the content stay in the
 data folder until you delete that folder too. The town exists only there, so keep a copy of `saves/backups/` if

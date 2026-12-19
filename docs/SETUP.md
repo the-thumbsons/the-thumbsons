@@ -144,6 +144,12 @@ updates: allow it. After that, choose to play without an account. `docs/TESTING.
 app menu (Cmd+,), over the game:
 - the town's backups, with Restore (the app quits, puts the backup back, and keeps the town as it was as another
   backup), and Back Up Now
+- Import a Town: a `.land` file, or a zip or folder with exactly one (`Manage::findTown`). It's checked with the
+  server's own reader (`src/thumbsons-town.js`, run by `Backend::checkTown`), the town is backed up, and the file
+  takes its place in one rename (`Manage::importTown`). Over the game, the app quits first, as for Restore. Before
+  the first session it waits in `saves/.imported-town.land`, and the server makes it the new player's town the
+  first time the game asks for one. A town dropped on the launcher, once it's set up, is imported the same way.
+  `--import-town FILE` does it from the command line, while the app isn't running
 - the content folder, and the switch for content downloads
 - Check the Files (the kept game file against EA's signature and the tested engine, and what was made from it), and
   Set Up Again (the app quits and moves the game file, and what was made from it, to `previous-setup/`)

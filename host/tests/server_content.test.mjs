@@ -8,7 +8,7 @@
 // content all live there, and the server's own folder is left as it was.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
@@ -303,6 +303,96 @@ test("a copied data folder uses its own saves, never those of the folder it came
   assert.equal(fs.readFileSync(town(original), "utf8"), "the original's town");
   assert.equal(fs.statSync(town(original)).mtimeMs, untouched);
   assert.match(s.output(), /pointed 1 player\(s\) at the saves in/);
+});
+
+// Town import (src/thumbsons-town.js): the app checks a town file with the script, and a town left waiting for a
+// player with no town of their own is served to them the first time the game asks for its town.
+const protobuf = createRequire(path.join(serverDir, "package.json"))("protobufjs");
+const landType = protobuf.loadSync(path.join(serverDir, "TappedOut.proto")).lookupType("Data.LandMessage");
+const makeTown = (id, level) =>
+  Buffer.from(landType.encode(landType.fromObject({ id, userData: { level }, buildingData: [{}, {}, {}] })).finish());
+
+function getTown(port, id) {
+  return new Promise((resolve, reject) => {
+    const req = http.request(
+      { host: "127.0.0.1", port, path: `/mh/games/bg_gameserver_plugin/protoland/${id}/`,
+        headers: { host: `127.0.0.1:${port}`, nucleus_token: "a-test-token" } },
+      (res) => {
+        const parts = [];
+        res.on("data", (d) => parts.push(d));
+        res.on("end", () => resolve({ status: res.statusCode, body: Buffer.concat(parts) }));
+      },
+    );
+    req.on("error", reject);
+    req.end();
+  });
+}
+
+async function playerWithoutTown(data, id) {
+  const saves = path.join(data, "saves");
+  fs.mkdirSync(saves, { recursive: true });
+  await sql(path.join(saves, "users.db"), [
+    "CREATE TABLE UserData (MayhemId text unique, UserId int unique, UserName text unique, UserEmail text unique, " +
+      "UserCred int, UserAccessToken string unique, UserAccessCode string unique, UserRefreshToken string unique, " +
+      "SessionId string unique, SessionKey string unique, WholeLandToken string, LandSavePath string, CurrencySavePath string)",
+    ["INSERT INTO UserData (MayhemId, UserId, UserAccessToken, LandSavePath) VALUES (?, 1, ?, '')", [id, "a-test-token"]],
+  ]);
+  return saves;
+}
+
+test("the town checker tells a town from other files", () => {
+  const dir = tempData();
+  try {
+    const run = (bytes) => {
+      const f = path.join(dir, "town.land");
+      fs.writeFileSync(f, bytes);
+      const r = spawnSync(process.execPath, ["src/thumbsons-town.js", "check", f], { cwd: serverDir, encoding: "utf8" });
+      return { code: r.status, ...JSON.parse(r.stdout) };
+    };
+    assert.deepEqual(run(makeTown("3042000000000077", 12)), { code: 0, ok: true, level: 12, buildings: 3 });
+    for (const bytes of [Buffer.alloc(0), crypto.randomBytes(4000), Buffer.alloc(11 * 1024 * 1024),
+                         Buffer.from(landType.encode(landType.fromObject({ id: "x" })).finish())]) {
+      const r = run(bytes);
+      assert.equal(r.code, 1);
+      assert.equal(r.ok, false);
+      assert.match(r.error, /empty|too big|isn't a Tapped Out town/);
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("an imported town waiting for a player with no town is served to them, under their own ID", async (t) => {
+  const data = tempData();
+  const id = "3042000000000055";
+  const saves = await playerWithoutTown(data, id);
+  fs.writeFileSync(path.join(saves, ".imported-town.land"), makeTown("1999000000000001", 939));
+  const s = await saveServer(data, { downloads: false, origin: "" });
+  t.after(async () => (await s.stop(), fs.rmSync(data, { recursive: true, force: true })));
+  const first = await getTown(s.port, id);
+  assert.equal(first.status, 200);
+  const served = landType.decode(first.body);
+  assert.equal(served.id, id);
+  assert.equal(served.userData.level, 939);
+  const placed = path.join(saves, id, id + ".land");
+  assert.ok(fs.existsSync(placed));
+  assert.ok(!fs.existsSync(path.join(saves, ".imported-town.land")));
+  assert.deepEqual(await rowsOf(path.join(saves, "users.db"), "SELECT LandSavePath FROM UserData"), [{ LandSavePath: placed }]);
+  // From then on it's the player's own town file.
+  const again = await getTown(s.port, id);
+  assert.equal(again.status, 200);
+  assert.equal(landType.decode(again.body).userData.level, 939);
+  assert.match(s.output(), /the imported town is now player 3042000000000055's town/);
+});
+
+test("with no imported town waiting, a player with no town still gets none", async (t) => {
+  const data = tempData();
+  const id = "3042000000000056";
+  const saves = await playerWithoutTown(data, id);
+  const s = await saveServer(data, { downloads: false, origin: "" });
+  t.after(async () => (await s.stop(), fs.rmSync(data, { recursive: true, force: true })));
+  assert.equal((await getTown(s.port, id)).status, 404);
+  assert.deepEqual(filesUnder(saves), ["users.db"]);
 });
 
 test("requests for another host are refused", async (t) => {

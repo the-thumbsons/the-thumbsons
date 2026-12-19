@@ -16,6 +16,13 @@ it, a test uses your real data folder, and your town.
 - **Setup's inputs:** `host/tests/setup_inputs.sh [<host>]`. Made-up APKs (`tools/test/fake_apks.py`) stand in for
   split APKs, `.apks` and `.xapk` bundles and broken files. Setup must find the right parts in each, then refuse
   them, because EA didn't sign them.
+- **Town import:** `host/tests/town_import.sh [<host>]`, on APFS clones of a data folder with a town and backups
+  (`THUMBSONS_TEST_DATA`, default this Mac's own, which is only read). It imports an older backup, the same town
+  under another player's ID, and both from a zip and from a folder. Each must replace the town, with the town before
+  it as the newest backup and `users.db` unchanged. It must refuse an empty file, random bytes, an 11 MB file,
+  two towns in a zip or a folder, and a folder with none, leaving `saves/` byte for byte as it was. A new install
+  must keep the town for its first session, and a town dropped on the launcher must be imported. The save server's
+  tests cover the server's side: the checker, and a waiting town served to a new player under their own ID.
 - **Originality:** `tools/analysis/overlap.sh --strict` lists the lines of our code that also appear in
   mcpelauncher's. A block of 3 or more must sit under an "Origin:" note.
 - **The app's build:** `host/package/make_app.sh` stops if any program or library in the app needs a macOS newer
@@ -87,6 +94,16 @@ and the server's log shows it loaded and saved.
 
 Quit The Thumbsons before any test that plays: a copy of the app that starts a game uses whatever server already
 answers on port 4242, a test's too.
+
+## Tested for 1.0.1 (December 19, 2026)
+On the same Mac, on the released build (its program is byte for byte the one played below, apart from the version
+and signature):
+- the save server's tests (13), `host/tests/town_import.sh` (13), setup's inputs with a real copy (21), the
+  originality check, and `make_app.sh`'s checks
+- the windows off screen: Settings over the launcher, Import a Town in Manage, and a town dropped on the launcher
+- an imported town, played: an older town of this Mac's, under another player's ID, imported into a clone of the
+  data folder, then played sandboxed with content from EA's content server (1,050 packages). The game loaded the
+  imported town (level 1, not the level-6 town it replaced) and saved it four times; no server errors
 
 ## Tested for 1.0.0 (December 18, 2026)
 On one MacBook Air with an M2, macOS 27.2.1, on the released build:
