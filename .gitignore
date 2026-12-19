@@ -14,7 +14,7 @@
 /docs/screens/*
 !/docs/screens/app-icon.png
 !/docs/screens/flyer.png
-!/docs/screens/launcher.png
+!/docs/screens/gameplay.png
 
 .DS_Store
 *.log
