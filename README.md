@@ -26,8 +26,8 @@ server.
 - An internet connection for the first session, while the game gets its content.
 
 ## Install
-1. Download `The-Thumbsons-1.0.1.dmg` from the [releases page](../../releases). To check it, compare
-   `shasum -a 256 The-Thumbsons-1.0.1.dmg` with the `.sha256` file next to it.
+1. Download `The-Thumbsons-1.0.2.dmg` from the [releases page](../../releases). To check it, compare
+   `shasum -a 256 The-Thumbsons-1.0.2.dmg` with the `.sha256` file next to it.
 2. Open the disk image and drag The Thumbsons to Applications.
 3. Open it. The app isn't notarized by Apple, so the first time, macOS stops it:
    - macOS 15 and later: open System Settings > Privacy & Security, find the message about The Thumbsons near the

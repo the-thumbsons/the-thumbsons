@@ -395,6 +395,16 @@ test("with no imported town waiting, a player with no town still gets none", asy
   assert.deepEqual(filesUnder(saves), ["users.db"]);
 });
 
+test("the server says which data folder it keeps, so the app reuses only its own server", async (t) => {
+  const data = tempData();
+  const s = await saveServer(data, { downloads: false, origin: "" });
+  t.after(async () => (await s.stop(), fs.rmSync(data, { recursive: true, force: true })));
+  const r = await get(s.port, "/thumbsons/data-folder");
+  assert.equal(r.status, 200);
+  assert.deepEqual(JSON.parse(r.body.toString()), { app: "The Thumbsons", dataDirectory: path.join(data, "saves") });
+  assert.equal((await get(s.port, "/thumbsons/data-folder", "rebound.example")).status, 421);
+});
+
 test("requests for another host are refused", async (t) => {
   const cdn = await contentServer({ "/simpsons/dlc/A.zip": zipLike(100) });
   const data = tempData();

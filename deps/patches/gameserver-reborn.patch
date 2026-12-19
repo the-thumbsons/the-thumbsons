@@ -1,5 +1,5 @@
 diff --git a/src/index.js b/src/index.js
-index c306d4b..c21745e 100644
+index c306d4b..e4773ca 100644
 --- a/src/index.js
 +++ b/src/index.js
 @@ -7,8 +7,8 @@ import chalk from "chalk";
@@ -46,7 +46,20 @@ index c306d4b..c21745e 100644
  } else {
    debugWithTime(1, "DLCs will not be served from a local directory.");
  }
-@@ -106,8 +110,11 @@ app.use((err, req, res, next) => {
+@@ -97,6 +101,12 @@ app.get("/", (req, res) => {
+   res.send("Hello, World!");
+ });
+ 
++// The Thumbsons: which data folder this server keeps. The app finds a server already on its port at start, and uses
++// it only if it keeps the app's own data folder (host/src/backend.cpp); any other server is left alone.
++app.get("/thumbsons/data-folder", (req, res) => {
++  res.json({ app: "The Thumbsons", dataDirectory: config.dataDirectory });
++});
++
+ app.use((req, res) => {
+   res.status(404).send("Do'h! Error 404");
+ });
+@@ -106,8 +116,11 @@ app.use((err, req, res, next) => {
    res.status(500).send("Do'h! Error 500");
  });
  

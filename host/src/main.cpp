@@ -92,6 +92,7 @@ struct Args {
     bool checkFiles = false;       // check the installed game against the kept copy, then exit
     bool setUpAgain = false;       // set the game file aside (only while the app isn't running), then exit
     std::string saveLog;           // write the logs with keys taken out to this file, then exit
+    bool portCheck = false;        // say who answers on the save server's port, then exit
 };
 
 Args parseArgs(int argc, char** argv) {
@@ -132,6 +133,8 @@ Args parseArgs(int argc, char** argv) {
             a.framesDir = argv[++i];
         } else if(s == "--play-videos") {
             a.playVideos = true;
+        } else if(s == "--port-check") {
+            a.portCheck = true;
         } else if(s == "--no-server") {
             a.noServer = true;  // development: don't start the built-in server
         } else if(s == "--data-dir" && i + 1 < argc) {
@@ -333,6 +336,14 @@ int main(int argc, char** argv) {
             printf("%s\n", line.c_str());
         return ok ? 0 : 1;
     }
+    if(args.portCheck) {
+        std::string who;
+        switch(Backend::portState(who)) {
+        case Backend::PortState::Free: printf("free\n"); return 0;
+        case Backend::PortState::Ours: printf("ours\n"); return 0;
+        case Backend::PortState::Taken: printf("taken%s%s\n", who.empty() ? "" : ": ", who.c_str()); return 2;
+        }
+    }
     if(!args.saveLog.empty()) {
         std::ofstream out(args.saveLog, std::ios::binary | std::ios::trunc);
         out << Manage::cleanLog();
@@ -507,8 +518,17 @@ int main(int argc, char** argv) {
     const long long sessionStart = (long long)time(nullptr);
     // While a new setup's downloads are on, the content folder is counted now and at quit (see the end of main).
     const long long contentAtStart = Settings::contentDownloadsForFirstSession() ? Manage::content().packages : -1;
-    if(!args.noServer && !Backend::start())
+    if(!args.noServer && !Backend::start()) {
+        // Another program on the server's port: the game would send the town to it. Say what to quit, and stop
+        // before anything of the game is loaded.
+        if(!Backend::problem().empty()) {
+            Log::error(TAG, "Not starting the game: %s", Backend::problem().c_str());
+            if(!args.probe)
+                MacUI::alert("The Thumbsons can't start", Backend::problem(), {"OK"});
+            return 3;
+        }
         Log::error(TAG, "The built-in server could not start; the game will not be able to load the town");
+    }
 
     linker::init();
 

@@ -16,6 +16,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 #include <chrono>
+#include <climits>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -236,10 +237,110 @@ bool Backend::owned() {
     return g_pid > 0;
 }
 
+namespace {
+
+std::string g_problem;
+
+// GET `path` from 127.0.0.1:4242, within `timeoutMs`. True with the body when the answer is 200.
+bool localGet(const std::string& path, std::string& body, int timeoutMs) {
+    int s = socket(AF_INET, SOCK_STREAM, 0);
+    if(s < 0)
+        return false;
+    timeval tv{timeoutMs / 1000, (timeoutMs % 1000) * 1000};
+    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+    int one = 1;
+    setsockopt(s, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+    sockaddr_in a{};
+    a.sin_family = AF_INET;
+    a.sin_port = htons(kPort);
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    std::string answer;
+    if(connect(s, (sockaddr*)&a, sizeof(a)) == 0) {
+        std::string req = "GET " + path + " HTTP/1.0\r\nHost: 127.0.0.1:" + std::to_string(kPort) +
+                          "\r\nConnection: close\r\n\r\n";
+        if(send(s, req.data(), req.size(), 0) == (ssize_t)req.size()) {
+            char buf[4096];
+            ssize_t n;
+            while(answer.size() < 65536 && (n = recv(s, buf, sizeof(buf), 0)) > 0)
+                answer.append(buf, (size_t)n);
+        }
+    }
+    close(s);
+    size_t end = answer.find("\r\n\r\n");
+    if(end == std::string::npos || (answer.compare(0, 9, "HTTP/1.1 ") != 0 && answer.compare(0, 9, "HTTP/1.0 ") != 0) ||
+       answer.compare(9, 3, "200") != 0)
+        return false;
+    body = answer.substr(end + 4);
+    return true;
+}
+
+// The program listening on the port, for the message: "node, process 812". Empty if lsof can't tell.
+std::string listener() {
+    FILE* p = popen("/usr/sbin/lsof -nP -iTCP:4242 -sTCP:LISTEN -Fpc 2>/dev/null", "r");
+    if(!p)
+        return "";
+    std::string pid, cmd;
+    char line[512];
+    while(fgets(line, sizeof(line), p)) {
+        std::string l(line);
+        while(!l.empty() && (l.back() == '\n' || l.back() == '\r'))
+            l.pop_back();
+        if(l.size() > 1 && l[0] == 'p' && pid.empty())
+            pid = l.substr(1);
+        else if(l.size() > 1 && l[0] == 'c' && cmd.empty())
+            cmd = l.substr(1);
+    }
+    pclose(p);
+    if(cmd.empty())
+        return pid.empty() ? "" : "process " + pid;
+    return pid.empty() ? cmd : cmd + ", process " + pid;
+}
+
+}  // namespace
+
+Backend::PortState Backend::portState(std::string& who) {
+    who.clear();
+    if(!portOpen())
+        return PortState::Free;
+    std::string body;
+    if(localGet("/thumbsons/data-folder", body, 3000)) {
+        nlohmann::json j = nlohmann::json::parse(body, nullptr, false);
+        // The same folder however it's spelled (/var and /private/var, a folder reached through a link).
+        auto real = [](const std::string& path) {
+            char buf[PATH_MAX];
+            return realpath(path.c_str(), buf) ? std::string(buf) : noSlash(path);
+        };
+        if(j.is_object() && j.value("app", "") == "The Thumbsons" && j["dataDirectory"].is_string() &&
+           real(j["dataDirectory"].get<std::string>()) == real(HostPaths::root() + "saves"))
+            return PortState::Ours;
+    }
+    who = listener();
+    return PortState::Taken;
+}
+
+std::string Backend::problem() {
+    return g_problem;
+}
+
 bool Backend::start() {
-    if(portOpen()) {
-        Log::info(TAG, "A server is already answering on 127.0.0.1:%d; using it", kPort);
+    g_problem.clear();
+    std::string who;
+    switch(portState(who)) {
+    case PortState::Ours:
+        Log::info(TAG, "This data folder's server is already running on 127.0.0.1:%d; using it", kPort);
         return true;
+    case PortState::Taken:
+        // Never the game's server: its town and saves would go to that program, not to this data folder.
+        Log::error(TAG, "Another program is listening on 127.0.0.1:%d (%s); not using it", kPort,
+                   who.empty() ? "unknown" : who.c_str());
+        g_problem = "Another program is using the save server's place on this Mac (port " + std::to_string(kPort) +
+                    (who.empty() ? "" : ": " + who) +
+                    "). It's probably another Tapped Out server, like GameServer-Reborn. Quit it, then press Play "
+                    "again.\n\nYour town is safe: nothing was changed.";
+        return false;
+    case PortState::Free:
+        break;
     }
     std::string node = findNode();
     if(node.empty()) {

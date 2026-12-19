@@ -54,6 +54,7 @@ it, a test uses your real data folder, and your town.
 | --- | --- |
 | `first_launch.script` | The first launch: the age screen and EA's user agreement |
 | `first_town.script` | A whole first launch: the content download, the title screen, then the new town |
+| `port_check.sh` | The save server's port: free, the app's own server (reused), and any other program (the game doesn't start) |
 | `relaunch.script` | The next launch: the town it made loads from the built-in server |
 | `server_check.script` | The game logs in to the built-in server and loads the town (no frames) |
 | `movies.script` | Movies inside the game, and keys and clicks while one plays |
@@ -94,6 +95,14 @@ and the server's log shows it loaded and saved.
 
 Quit The Thumbsons before any test that plays: a copy of the app that starts a game uses whatever server already
 answers on port 4242, a test's too.
+
+## Tested for 1.0.2 (December 19, 2026)
+The fix for another program on the save server's port, on the same Mac:
+- `host/tests/port_check.sh` (9): nothing there; a stranger (a plain web server) is reported by name, a full start
+  stops before the game with nothing changed and leaves it running; the app's own server for the same data folder is
+  reused, and one for another folder isn't
+- the save server's tests (14, with the new data-folder answer), in `make_app.sh` with the bundled node
+- everything else as for 1.0.1: nothing else changed
 
 ## Tested for 1.0.1 (December 19, 2026)
 On the same Mac, on the released build (its program is byte for byte the one played below, apart from the version

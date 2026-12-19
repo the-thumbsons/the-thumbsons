@@ -6,9 +6,17 @@
 // without stopping it, the server sees its stdin close and exits by itself.
 namespace Backend {
 
-// Starts the server unless one is already answering on 127.0.0.1:4242 (then that one is used).
-// False if it could not be started.
+// Starts the server. One already answering on 127.0.0.1:4242 is used only if it's this app's own server for this
+// data folder (left from a session that didn't end cleanly); any other program there stops it, and problem() says
+// what to quit. False if it could not be started.
 bool start();
+
+// Who answers on 127.0.0.1:4242 now. For Taken, `who` names the program when it can be found ("node, process 812").
+enum class PortState { Free, Ours, Taken };
+PortState portState(std::string& who);
+
+// Why start() returned false, in words for the player; empty when there's nothing they can do about it.
+std::string problem();
 
 // Waits until the server accepts connections. False on timeout or if it exited.
 bool waitReady(int timeoutMs);
