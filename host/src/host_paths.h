@@ -22,5 +22,8 @@ namespace HostPaths {
     std::string exeDir();        // the running executable's folder, ending in '/'
     std::string androidLibDir(); // the Android-side libc.so, liblog.so and libjnivmsupport.so, ending in '/'
     std::string angleDir();      // ANGLE's libEGL.dylib and libGLESv2.dylib (THUMBSONS_ANGLE_DIR overrides)
+    // Makes a folder and those above it. False if it can't (never throws, unlike FileUtil::mkdirRecursive): what needs
+    // the folder then fails with its own message.
+    bool makeDir(const std::string& path);
     void ensure();               // create folders; point an installed engine at the built-in server
 }

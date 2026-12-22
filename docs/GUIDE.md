@@ -9,10 +9,12 @@ The launcher asks for your copy of the game: drop it on the window, or press Ins
 the right game and version, that EA's certificate signed it, and that its engine is exactly the one The Thumbsons
 was made for. Then it keeps its own copy in the data folder. Your file isn't changed.
 
-Next it offers to download the game's content, with the box ticked. Leave it ticked: without its content, the game
-can't get past its loading screen. Press Play. The game asks for your age and shows EA's user agreement, then asks
-to download updates: allow it. The first time, that takes a while. Then choose to play without an account: EA's
-accounts are gone.
+Next it offers to download the game's content, with the box ticked. Leave it ticked: the game can't start without
+its content, and if it can't be downloaded (no internet, say), the app says so. Press Play. The game asks for your
+age and shows EA's user agreement, then asks to download updates: allow it. The first time, that takes a while. You
+can quit during the download: the next start goes on from there. Then choose to play without an account: EA's
+accounts are gone. With no town imported, the game starts a new one from the beginning. A town imported before the
+first Play opens once all the content is in.
 
 After that, the launcher says Welcome back, and Play starts the game. Delete, next to the game's size, moves the game
 and its content to the Trash, in one folder. Your town stays. To play again, add your copy again (that folder from
@@ -26,20 +28,86 @@ after each session, and the 20 newest backups are kept.
 it's in the app menu, Cmd+,):
 - back up the town now, or restore a backup
 - import a town from elsewhere (see below)
+- choose the game's language (see below)
 - switch content downloads on and off
 - check the files: your kept game file against EA's signature and the tested engine, and what was made from it
 - set the game up again from a new copy (your town and the content stay)
 - open the data folder, and save a log for a bug report, with keys, tokens and device IDs taken out
 
-**Importing a town.** Drop a town file on the launcher, or choose Import a Town in Settings. It takes a `.land`
-file, like the ones GameServer-Reborn's dashboard exports, or a zip or folder with exactly one in it. The file is
-checked first, the way the save server reads towns, and your file stays where it is. Your town as it is goes into
-the backups, so you can go back with Restore. Only the town comes over: your donuts and money stay as they are.
-Before your first session there's no town to replace, so the imported one becomes your town when you first play.
+**Importing a town.** Drop a town on the launcher, or choose Import a Town in Settings. It takes a town file: a
+`.land` (like the ones GameServer-Reborn's dashboard exports), a `.pb`, a file with no extension, the game's own
+save file (as teamtsto.org's backups have it), or a backup from The Thumbsons, gzipped or not. Or a zip or 7z
+archive, or a folder, with towns in it: when there's more than one, you choose which, by its name, level and
+buildings. The file is checked first, the way the save server reads towns, and your file stays where it is.
+
+The imported town brings its own money and level. If its donuts file (`.currency`) is beside it, the import offers
+its donuts too; otherwise your donuts stay. Your town as it is goes into the backups, so you can go back with
+Restore. A town saved later than the game's date is moved back to it when you first play, so nothing is left
+waiting for months. Before your first session there's no town to replace, so the imported one becomes your town
+when you first play.
+
+Restore and Import also put back or remove the game's own copies of the town (in `data/files/save/`), so the game
+can't send the old town back when it starts.
+
+**Two towns.** Versions 1.0.0 to 1.0.2 could sign a player in twice, and leave the town they'd imported or started with
+under the first sign-in. A town left like that comes back by itself. If there's a second one by now, Settings shows
+the other with its level, and Switch to It makes it your town; the one you had takes its place, so you can switch back.
+A backup is made first.
+
+**The game's language.** The game's own translations: English, Dansk, Deutsch, Español, Français, Italiano, Nederlands,
+Norsk, Português, Svenska, Türkçe, Русский, ไทย, 한국어, 简体中文 and 繁體中文. A new player gets this Mac's language, if the game
+has it; a town made before 1.1.0 stays in English until you choose. Settings, under The game's content, changes it from
+the next Play. A language's files are about 40 MB, from EA's content server, and choosing one switches downloads on for
+them. If they can't be fetched, the game starts in English that time. The app's own windows are in English.
 
 To remove The Thumbsons, quit it and drag it to the Trash. Your town, the game file and the content stay in the
 data folder until you delete that folder too. The town exists only there, so keep a copy of `saves/backups/` if
 you might come back.
+
+## Events and mods
+
+**Events by the calendar.** The game turns its events on and off by its own clock, which it asks the save server for
+when it starts. EA's events ran from 2014 to January 2025, so on Automatic the save server gives the game the same
+day in an earlier year: the latest year with an event on that day. Holidays (New Year, Valentine's, spring, Pride,
+summer, Halloween, Thanksgiving, Christmas) come before story events. So the year can differ from one season to the
+next: on February 5, 2027 the game plays Valentine's 2021, and on October 20, 2027, Halloween 2023. While the year
+stays the same, the game's clock simply runs on. If no year has an event on that day, the game keeps the year it last
+played, with no event. Once Automatic has chosen an event, it keeps it until it ends (a holiday still takes over from
+a story event), so the year changes only when it must; and when it chooses, it prefers an event with a week or more
+left. A handful of events whose content packages aren't in the game's list are left out.
+
+**On demand.** The Events card in Mods has four tabs. **Automatic** shows what's coming up, and switches that leave
+a season, or story events, out of Automatic's choice. **Pick** lists the seasons, each with its latest year; the
+menu beside a season picks another year, and the search box finds any event. A chosen event plays from its first
+day, as long as it ran, and then the game goes back to Automatic; with Repeat ticked, it starts again from its first
+day instead. **Date** sets the game's clock to any day from January 1, 2014 to September 25, 2024 (after that, the
+game showed EA's farewell, saying it could only be played until January 2025): the game starts on that day and runs
+on from there, with whatever event the game had then. **Off** gives the game the real date: no events.
+
+The game's clock changes only when it starts, so a new event or year needs a restart. When the clock goes back
+(say, from Christmas to Halloween), every time in your town (buildings, jobs, timers) goes back with it, so nothing
+is left waiting for weeks. Going forward needs nothing: whatever was waiting is done.
+
+**Mods.** At the top right of the launcher, or Mods… in the app menu (Cmd+Shift+M) while you play:
+- **Your town:** donuts (up to 1 million), money (up to 2 billion), level (1 to 939; a new level's XP starts from 0
+  unless you set XP too) and XP. More XP than a level needs makes the game level up, with its "Level Up!" for each one:
+  to go far, set the level instead. While an event is on, its currencies too (up to 99,999 each), once your town has
+  them. With more than one player, a menu picks whose town.
+- **Time:** skip 1, 8 or 24 hours ahead, or Finish everything now (a week ahead): whatever is building or waiting
+  is done. The game's date and events stay.
+- **Undo** puts back the last change, all of it: one Set, or everything one Apply and Restart made. Once you've
+  played since a skip, Undo is gone; restore the backup made before it instead ("before mod: …" in Settings).
+
+From the launcher, changes happen at once. In the game, they're gathered, and Apply and Restart quits, makes them
+and opens the game again straight into your town. Every change backs your town up first. They change your town in
+the save server's copy and the game's own copies, so the game doesn't send an older one back.
+
+The same from the command line, with the app not running: `--events`; `--set-event` with `auto`, `off`, an event's ID,
+`pin:ID:repeat`, `date:YYYY-MM-DD` or `repeat:on|off`; `--event-season NAME=on|off`; `--mods`; `--mod` with
+`donuts=N`, `money=N`, `level=N`, `xp=N` or `currency:TYPE=N`, as many as you like; `--player ID`; `--skip-ahead
+HOURS`; `--finish-all`; `--undo-mod`. And `--import-town PATH`, with `--town-choice NAME` and `--no-donuts`.
+`--switch-town` switches to the other town, and `--game-language` takes `auto`, `en`, `es`, `pt`, `fr`, `de`, `it`,
+`da`, `nl`, `no`, `sv`, `tr`, `ru`, `th`, `ko`, `zh` or `tc`.
 
 ## What goes over the network
 - The save server runs on your Mac and listens on 127.0.0.1 only, so other computers can't reach it.
@@ -47,7 +115,8 @@ you might come back.
 - The one exception is the game's content: while content downloads are on, the save server fetches each package the
   game asks for, and doesn't have yet, from EA's content server. The address comes from your copy of the game.
   Downloads are on for a new setup, and switch off by themselves after a session in which your town was saved and
-  nothing new had to be downloaded. Manage The Thumbsons switches them on and off.
+  nothing new had to be downloaded. Manage The Thumbsons switches them on and off. A package the content server doesn't
+  have is asked for again after a day.
 
 The Thumbsons itself has no accounts, analytics or update checks. The game's own tracking calls go to the save
 server on your Mac, and no further.

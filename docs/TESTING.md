@@ -8,21 +8,50 @@ after `docs/SETUP.md` steps 1 to 3. `<host>` is the development binary,
 it, a test uses your real data folder, and your town.
 
 ## Without the game
-- **The save server:** `make_app.sh` runs these with the app's own node, and stops if any fails. To run them
-  yourself: `THUMBSONS_SERVER_DIR=third_party/gameserver-reborn node --test host/tests/server_content.test.mjs`.
-  They run the server against a stand-in content server on this Mac: a missing package is fetched once, saved and
-  served; with downloads off, nothing is fetched; requests for other hosts are refused; a copied data folder keeps
-  to its own saves.
+- **The save server:** `make_app.sh` runs these with the app's own node, and stops if any fails. To run them yourself:
+  `THUMBSONS_SERVER_DIR=third_party/gameserver-reborn node --test host/tests/server_content.test.mjs`. They run the
+  server against a stand-in content server on this Mac: a missing package is fetched once, saved and served; with
+  downloads off, nothing is fetched; requests for other hosts are refused; a copied data folder keeps to its own
+  saves. A package the content server doesn't have is asked for again after a day, and the content's index every time.
+  A language is ready when its files are here or can be had. A new player with no saves folder can sign in; a players'
+  database that can't be opened stops the server with the reason; signing in again is the same player, the one with a
+  town; a town left under another account comes along with its donuts, but never from an EA login or when it isn't
+  clear whose it is; with a town in each account, the one the game opens is told from the other, and they switch
+  places with their donuts; and donuts work before the town is first saved.
+- **Events and the game's clock:** `node --test host/tests/server_events.test.mjs` (also in `make_app.sh`): the
+  calendar against the game's own list of events, Automatic's choice for dates through the year, a chosen event and
+  its end, Off, no creep across leap years, a date of the player's choosing, a repeating event coming round again, the
+  season switches, Automatic keeping its event, and what's coming up; a town's times moved back and forward again byte
+  for byte in every copy, the game's save times with them, and nothing written when a copy isn't a town; the server's
+  running clock, a one-time move of the town, a restart that moves nothing, and the dashboard's own clock setting.
+- **Mods:** `host/tests/mods.sh [<host>] [--play]`, on APFS clones of a data folder with a town (as town import). Each
+  option sets what it says and Undo puts it back, a skip and its undo byte for byte in every copy of the town; XP,
+  event currencies, Finish everything, the player chosen, the event choices (a date, Repeat, the season switches), one
+  Undo for a whole batch, and none once the town was played since a skip; values out of range, unknown mods and
+  unknown events are refused; with two towns, the one the game opens is changed; the Mods window, off screen, over the
+  launcher (changes at once) and over the game (gathered, then Apply and Restart; past a limit, set twice, typed
+  back), with nothing cut off on any tab. `--play` also plays (about 5 minutes, development build, the app not
+  running): into the town, Mods… from the app menu, Apply and Restart, and the copy that opens again must start on
+  Halloween 2023's first day, and its save must hold that event and the new donuts. Changes that can't be made after
+  the game quits must be told to the player.
 - **Setup's inputs:** `host/tests/setup_inputs.sh [<host>]`. Made-up APKs (`tools/test/fake_apks.py`) stand in for
   split APKs, `.apks` and `.xapk` bundles and broken files. Setup must find the right parts in each, then refuse
   them, because EA didn't sign them.
 - **Town import:** `host/tests/town_import.sh [<host>]`, on APFS clones of a data folder with a town and backups
-  (`THUMBSONS_TEST_DATA`, default this Mac's own, which is only read). It imports an older backup, the same town
-  under another player's ID, and both from a zip and from a folder. Each must replace the town, with the town before
-  it as the newest backup and `users.db` unchanged. It must refuse an empty file, random bytes, an 11 MB file,
-  two towns in a zip or a folder, and a folder with none, leaving `saves/` byte for byte as it was. A new install
-  must keep the town for its first session, and a town dropped on the launcher must be imported. The save server's
-  tests cover the server's side: the checker, and a waiting town served to a new player under their own ID.
+  (`THUMBSONS_TEST_DATA`, default this Mac's own, which is only read). It imports an older backup, the same town under
+  another player's ID, and both from a zip and from a folder; a `.pb`, a file with no extension in a zip, a gzipped
+  town, the game's own save file and folder, a 7z, our own backup, a town with its donuts and without, and one of two
+  towns, chosen. Each must replace the town, with the town before it as the newest backup, the game's own copies gone
+  and `users.db` unchanged. It must refuse an empty file, random bytes, an 11 MB file, a donuts file alone and a
+  folder with no town, leaving `saves/` byte for byte as it was. Restoring a backup from before 1.1 must remove the
+  game's own copies, and a newer one put them back. With two towns, as 1.0.x could leave, the import must replace the
+  one the game opens, and Settings must show the other and switch to it. A new install must keep the town for its
+  first session, and a town dropped on the launcher must be imported. With `THUMBSONS_TEST_REAL_TOWN` set to a town
+  file from elsewhere, it imports that too. The save server's tests cover the server's side: the checker, and a
+  waiting town served to a new player under their own ID.
+- **Town files:** `node --test host/tests/town_formats.test.mjs` (also in `make_app.sh`): towns plain, with the
+  game's header, with a header whose length is wrong, gzipped, cut short, random bytes, empty and over 10 MB; donuts
+  files plain and with the header; and what the server does with an imported town.
 - **Originality:** `tools/analysis/overlap.sh --strict` lists the lines of our code that also appear in
   mcpelauncher's. A block of 3 or more must sit under an "Origin:" note.
 - **The app's build:** `host/package/make_app.sh` stops if any program or library in the app needs a macOS newer
@@ -30,6 +59,14 @@ it, a test uses your real data folder, and your town.
   app names the folder it was built in or the home folder of whoever built it.
 
 ## With your copy of the game
+- **A new player, before every release:** `host/tests/new_player.sh <your copy> [<host>]`: an empty data folder, set up
+  and started. The game's sign-in must be answered, with one player on record; the same for a folder whose first start
+  failed on 1.0.0 to 1.0.2; and when the saves folder or the data folder can't be written, or there's no content and
+  it can't be downloaded, the app must stop before the game and say why. A save server killed while the game runs
+  must be started again, and one that dies each time must be told to the player, once. On a Mac in Spanish the game
+  must start in Spanish with that language's files there, and in English without. It needs no content and takes 2
+  minutes. `--play <a content folder>` goes on to the new town and
+  starts it a second time, which must find the same town (it accepts EA's User Agreement, like `first_town.script`).
 - **Setup's inputs, in full:** `THUMBSONS_TEST_APK=<your copy> host/tests/setup_inputs.sh`. On top of the made-up
   files, your copy must be accepted, alone and inside an `.xapk`, and copies that are cut short, have a changed
   engine or lost their signatures must be refused, leaving the data folder empty. 21 cases.
@@ -95,6 +132,44 @@ and the server's log shows it loaded and saved.
 
 Quit The Thumbsons before any test that plays: a copy of the app that starts a game uses whatever server already
 answers on port 4242, a test's too.
+
+## Tested for 1.1.0 (December 22, 2026)
+On the same Mac (M2, macOS 27.3), content served from this Mac except where it says otherwise. The suites, the
+installed app's starts and the warnings ran on the final code; the other new-player starts and the languages, on the
+builds just before it.
+- **New players.** The published 1.0.2 in an empty folder showed "Cannot Connect to
+  Server ... After January 24th 2025", as a player reported: `new_player.sh` fails on it. On 1.1.0, each to the new
+  town (seen in pictures) with one player, one town, no database errors and no 5xx:
+  - an empty folder, and its second start: the same town
+  - the folder that start of 1.0.2 broke, and a folder with a town left under the other account: it came back
+  - offline, then online; quit in the middle of the download, then started again; half the content and offline, then
+    online
+  - a town from elsewhere (level 9, 2016) imported before the first start: it opened once all the content was in
+  - the app started in Spanish (Argentina) with Buenos Aires time; the Mac's own settings weren't changed
+  - level 25, money, donuts and Halloween 2023 set on a brand-new town: all there after a session
+  - the save server killed in the middle of a session: serving again a second later, and the next save arrived
+- **The game's languages**, with their files from EA's content server: each of the 15 besides English on a new
+  player's first start, to the new town, with the age screen, the title screen and the town in that language (seen in
+  pictures). Spanish and Portuguese also a second start, then back to English with the same town
+- **Two towns**, made with the published 1.0.2 (a town imported, then two starts): Settings showed the hidden one,
+  Switch to It brought it back, and the next start opened and saved it, with the other kept
+- **The warnings on screen**, outside test mode: a mod that couldn't be made, and a save server that dies each time
+- **The installed app**, sandboxed (reads from the repository refused): `new_player.sh --play` (38) in a folder with
+  accents and a space in its name; on clones of the real town, a start and a restore of a backup from before 1.1, each
+  loaded, moved back 1,096 days and saved with no 5xx, and a start switched to Spanish; the folder a start of 1.0.2
+  broke; a first session's downloads stay on after a session offline with content missing, and switch off after a whole
+  one
+- **Mods:** `mods.sh --play` (103): Apply and Restart opened the game again on Halloween 2023's first day with the new
+  donuts. On clones of the real town, level 200 with money and donuts: no queue of "Level Up!", the game unlocked what
+  comes with the level, and saved the same values back. 50,000 XP took it from level 6 to 15, as the game does it. The
+  counters at the top weren't seen: the game's own dialogs covered them in each run
+- **EA's content server**, live: a first start got the index and began on the packages; the sign-in was answered
+- **Suites:** the save server's three files (61, also in `make_app.sh` with the bundled node), `town_import.sh` with a
+  town from elsewhere (41), `setup_inputs.sh` with a real copy (21), `port_check.sh` (9), `overlap.sh --strict` (no
+  unmarked block), and the launcher, setup and Manage windows off screen on a folder that was only set up
+- Not checked in a running game: event currencies set in Mods. The game makes them once an event has started in the
+  town, which no town here had reached; the suites cover the change to the town file
+- the real data folder's town, checked by hash: unchanged
 
 ## Tested for 1.0.2 (December 19, 2026)
 The fix for another program on the save server's port, on the same Mac:

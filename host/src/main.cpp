@@ -32,7 +32,9 @@
 #include "test_script.h"
 #include "setup/setup.h"
 #include "settings.h"
+#include "language.h"
 #include "manage.h"
+#include <nlohmann/json.hpp>
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
@@ -80,19 +82,36 @@ struct Args {
     bool playVideos = false;   // testing: play the game's videos for real (muted, unseen) instead of skipping them
     std::string dataDir;       // use this data folder instead of ~/Library/Application Support/The Thumbsons
     std::vector<std::string> setupFrom;  // set up from the player's copy of the game (APK, splits or bundle), then exit
+    std::string gameLanguage;      // "auto" or a language's code: the game's language from the next start, then exit
     std::string contentDownloads;  // "on" or "off": let the built-in server download missing content, then exit
     std::string testSetupWindow;   // testing: PNG prefix; the setup window off screen with --setup-from's files
     std::string testManageWindow;  // testing: PNG prefix; the manage window off screen, with its file check
+    std::string testModsWindow;    // testing: PNG prefix; the Mods window off screen, making real changes (a copy!)
     std::string testLauncherWindow;  // testing: PNG prefix; the launcher off screen as it opens once set up
     std::string testLauncherDelete;  // testing, on a throwaway data folder: the launcher's Delete, then
                                      // --setup-from's file dropped on it
     bool listBackups = false;      // print the town's backups, then exit
     std::string restoreBackup;     // put this backup back as the town (only while the app isn't running), then exit
-    std::string importTown;        // import this town file (or zip or folder with one), the same way; then exit
+    bool switchTown = false;       // bring back the other town (Manage::otherTown), the same way; then exit
+    std::string importTown;        // import this town (a town file, or a folder, zip, 7z... with it), the same way; then exit
+    std::string townChoice;        // with --import-town: which town, when it holds several
+    bool noDonuts = false;         // with --import-town: leave out the donuts that came with the town
     bool checkFiles = false;       // check the installed game against the kept copy, then exit
     bool setUpAgain = false;       // set the game file aside (only while the app isn't running), then exit
     std::string saveLog;           // write the logs with keys taken out to this file, then exit
     bool portCheck = false;        // say who answers on the save server's port, then exit
+    bool play = false;             // skip the launcher, straight into the game (Apply and Restart opens the app so)
+    bool events = false;           // print the event the next start plays, then exit
+    std::string setEvent;          // auto, off, an event's id, pin:ID[:repeat], date:YYYY-MM-DD, repeat:on|off; then exit
+    std::vector<std::string> eventSeason;  // NAME=on|off: Automatic's switches (a season, or story); then exit
+    bool mods = false;             // print the town's level, XP, money, donuts and event currencies, then exit
+    std::vector<std::string> mod;  // donuts=N, money=N, level=N, xp=N, currency:TYPE=N (only while the app isn't
+                                   // running); then exit
+    std::string skipAhead;         // move the town's times this many hours along (the same way); then exit
+    bool finishAll = false;        // the same, a week: everything building or waiting is done
+    bool undoMod = false;          // undo the last mod (the same way); then exit
+    std::string player;            // which player's town the mods are for (when there's more than one)
+    std::string unknown;           // an option this doesn't know, or one missing its value: said, then exit
 };
 
 Args parseArgs(int argc, char** argv) {
@@ -143,28 +162,60 @@ Args parseArgs(int argc, char** argv) {
             a.testSetupWindow = argv[++i];
         } else if(s == "--test-manage-window" && i + 1 < argc) {
             a.testManageWindow = argv[++i];
+        } else if(s == "--test-mods-window" && i + 1 < argc) {
+            a.testModsWindow = argv[++i];
         } else if(s == "--test-launcher-window" && i + 1 < argc) {
             a.testLauncherWindow = argv[++i];
         } else if(s == "--test-launcher-delete" && i + 1 < argc) {
             a.testLauncherDelete = argv[++i];
+        } else if(s == "--play") {
+            a.play = true;
+        } else if(s == "--events") {
+            a.events = true;
+        } else if(s == "--set-event" && i + 1 < argc) {
+            a.setEvent = argv[++i];
+        } else if(s == "--event-season" && i + 1 < argc) {
+            a.eventSeason.push_back(argv[++i]);
+        } else if(s == "--mods") {
+            a.mods = true;
+        } else if(s == "--mod" && i + 1 < argc) {
+            a.mod.push_back(argv[++i]);
+        } else if(s == "--skip-ahead" && i + 1 < argc) {
+            a.skipAhead = argv[++i];  // checked below
+        } else if(s == "--finish-all") {
+            a.finishAll = true;
+        } else if(s == "--undo-mod") {
+            a.undoMod = true;
+        } else if(s == "--player" && i + 1 < argc) {
+            a.player = argv[++i];
         } else if(s == "--backups") {
             a.listBackups = true;
         } else if(s == "--restore-backup" && i + 1 < argc) {
             a.restoreBackup = argv[++i];
+        } else if(s == "--switch-town") {
+            a.switchTown = true;
         } else if(s == "--import-town" && i + 1 < argc) {
             a.importTown = argv[++i];
+        } else if(s == "--town-choice" && i + 1 < argc) {
+            a.townChoice = argv[++i];
+        } else if(s == "--no-donuts") {
+            a.noDonuts = true;
         } else if(s == "--check-files") {
             a.checkFiles = true;
         } else if(s == "--set-up-again") {
             a.setUpAgain = true;
         } else if(s == "--save-log" && i + 1 < argc) {
             a.saveLog = argv[++i];
+        } else if(s == "--game-language" && i + 1 < argc) {
+            a.gameLanguage = argv[++i];
         } else if(s == "--content-downloads" && i + 1 < argc) {
             a.contentDownloads = argv[++i];
         } else if(s == "--setup-from") {
             // one or more files (or a folder of split APKs), up to the next option
             while(i + 1 < argc && strncmp(argv[i + 1], "--", 2) != 0)
                 a.setupFrom.push_back(argv[++i]);
+        } else if(s.compare(0, 2, "--") == 0 && a.unknown.empty()) {
+            a.unknown = s;  // (macOS's own, like -AppleLanguages, have one dash)
         }
     }
     return a;
@@ -231,6 +282,11 @@ void onQuitSignal(int) {
 
 int main(int argc, char** argv) {
     Args args = parseArgs(argc, argv);
+    if(!args.unknown.empty()) {
+        fprintf(stderr, "%s: not an option of The Thumbsons, or its value is missing. Nothing was started or changed.\n",
+                args.unknown.c_str());
+        return 64;
+    }
     if(!args.dataDir.empty()) {
         // Everything (HostPaths, the server, tools started from here) follows THUMBSONS_DATA.
         std::error_code ec;
@@ -262,6 +318,19 @@ int main(int argc, char** argv) {
     }
     if(!movedData.empty())
         fprintf(stderr, "%s\n", movedData.c_str());
+    if(!args.gameLanguage.empty()) {
+        std::string error;
+        if(!Language::choose(args.gameLanguage, error)) {
+            std::string codes = "auto";
+            for(auto& e : Language::all())
+                codes += std::string(", ") + e.code;
+            fprintf(stderr, "%s --game-language takes %s.\n", error.c_str(), codes.c_str());
+            return 1;
+        }
+        printf("The game's language from the next start: %s.%s\n", Language::wanted().c_str(),
+               Settings::contentDownloadsForFirstSession() ? " Content downloads are on until its files are here." : "");
+        return 0;
+    }
     if(!args.contentDownloads.empty()) {
         bool on = args.contentDownloads == "on";
         if(!on && args.contentDownloads != "off") {
@@ -357,11 +426,20 @@ int main(int argc, char** argv) {
     }
     // Restoring a town or setting up again needs the app quit: its server holds the town, and the game has the
     // engine open.
-    auto thumbsonsRunning = [&appRunning] {
-        bool running = appRunning();
-        if(running)
+    auto thumbsonsRunning = [] {
+        std::string who;
+        switch(Backend::portState(who)) {
+        case Backend::PortState::Free:
+            return false;
+        case Backend::PortState::Ours:
             fprintf(stderr, "Quit The Thumbsons first: it's running (its server answers on port 4242).\n");
-        return running;
+            return true;
+        case Backend::PortState::Taken:
+            fprintf(stderr, "Another program is using the save server's port (4242%s%s): quit it first, so nothing "
+                            "else could be serving the town.\n", who.empty() ? "" : ": ", who.c_str());
+            return true;
+        }
+        return true;
     };
     if(args.setUpAgain) {
         if(thumbsonsRunning())
@@ -386,18 +464,211 @@ int main(int argc, char** argv) {
         printf("Restored the town from backups/%s. The town as it was is kept as another backup.\n", args.restoreBackup.c_str());
         return 0;
     }
+    if(args.switchTown) {
+        if(thumbsonsRunning())
+            return 1;
+        Manage::OtherTown town;
+        std::string error;
+        if(!Manage::switchTown(town, error)) {
+            fprintf(stderr, "Couldn't switch towns: %s\n", error.c_str());
+            return 1;
+        }
+        printf("The game now opens the other town (level %d, %d buildings%s%s). The one before is kept in its place.\n",
+               town.level, town.buildings, town.savedOn.empty() ? "" : ", saved ", town.savedOn.c_str());
+        return 0;
+    }
     if(!args.importTown.empty()) {
         if(thumbsonsRunning())
             return 1;
         Manage::TownFile town;
         std::string error;
         bool waiting = false;
-        if(!Manage::findTown(args.importTown, town, error) || !Manage::importTown(waiting, error)) {
+        if(!Manage::findTown(args.importTown, town, error, args.townChoice)) {
+            fprintf(stderr, "Couldn't import the town: %s\n", error.c_str());
+            for(auto& c : town.choices)
+                fprintf(stderr, "  --town-choice '%s'  (level %d, %d buildings)\n", c.name.c_str(), c.level, c.buildings);
+            return 1;
+        }
+        if(args.noDonuts)
+            Manage::forgetDonuts();
+        if(!Manage::importTown(waiting, error)) {
             fprintf(stderr, "Couldn't import the town: %s\n", error.c_str());
             return 1;
         }
-        printf("Imported the town (level %d, %d buildings)%s. The town as it was is kept as a backup.\n", town.level,
-               town.buildings, waiting ? ": it becomes your town on the first session" : "");
+        printf("Imported %s (level %d, %d buildings%s%s)%s%s.\n",
+               town.name.c_str(), town.level, town.buildings, town.savedOn.empty() ? "" : ", saved ",
+               town.savedOn.c_str(), town.donuts >= 0 && !args.noDonuts ? ", with its donuts" : "",
+               waiting ? ": it becomes your town on the first session" : ". The town as it was is kept as a backup");
+        return 0;
+    }
+    if(!args.testModsWindow.empty()) {
+        if(thumbsonsRunning())
+            return 1;
+        printf("%s\n", MacUI::testModsWindow(args.testModsWindow).c_str());
+        return 0;
+    }
+    if(args.events) {
+        std::string json, error;
+        if(!Manage::eventsToday(json, error)) {
+            fprintf(stderr, "Couldn't ask the built-in server: %s\n", error.c_str());
+            return 1;
+        }
+        nlohmann::json t = nlohmann::json::parse(json, nullptr, false);
+        std::string mode = t.value("mode", std::string("auto"));
+        Settings::Events ev = Settings::events();
+        std::string how = mode == "off"      ? "off"
+                          : mode == "pinned" ? std::string("one chosen event") + (t.value("repeat", false) ? ", repeating" : "")
+                          : mode == "date"   ? "from a date of your choosing (" + ev.date + ")"
+                                             : "automatic, by today's date";
+        if(mode == "auto" && (!ev.seasonsOff.empty() || !ev.story)) {
+            std::string off;
+            for(auto& k : ev.seasonsOff)
+                off += (off.empty() ? "" : ", ") + k;
+            if(!ev.story)
+                off += (off.empty() ? "" : ", ") + std::string("story");
+            how += " (leaving out " + off + ")";
+        }
+        printf("Events: %s\n", how.c_str());
+        if(t["event"].is_object()) {
+            time_t ends = (time_t)((t["pinnedEnds"].is_number() ? t["pinnedEnds"].get<double>() : t["event"]["endsAt"].get<double>()) / 1000);
+            char until[32];
+            strftime(until, sizeof(until), "%Y-%m-%d", localtime(&ends));
+            printf("Next start: %s (%s), until %s\n", t["event"].value("name", std::string()).c_str(),
+                   t["event"].value("id", std::string()).c_str(), until);
+        } else {
+            printf("Next start: no event\n");
+        }
+        time_t game = (time_t)(t.value("gameNow", 0.0) / 1000);
+        char date[32];
+        strftime(date, sizeof(date), "%Y-%m-%d", gmtime(&game));
+        printf("The game's date: %s\n", date);
+        if(t["note"].is_string())
+            printf("%s\n", t["note"].get<std::string>().c_str());
+        // What's coming up: each change after the next start, in the next 120 days.
+        std::string coming;
+        auto& up = t["upcoming"];
+        for(size_t i = 1; up.is_array() && i < up.size(); i++) {
+            time_t at = (time_t)(up[i].value("at", 0.0) / 1000);
+            char day[32];
+            strftime(day, sizeof(day), "%Y-%m-%d", localtime(&at));
+            coming += std::string(coming.empty() ? "" : "; ") +
+                      (up[i]["event"].is_object() ? up[i]["event"].value("name", std::string()) : std::string("no event")) +
+                      " from " + day;
+        }
+        printf("Coming up: %s\n", coming.empty() ? "no change in the next 120 days" : coming.c_str());
+        return 0;
+    }
+    if(!args.eventSeason.empty()) {
+        std::string summary, error;
+        for(auto& es : args.eventSeason) {
+            size_t eq = es.find('=');
+            std::string name = es.substr(0, eq), value = eq == std::string::npos ? "" : es.substr(eq + 1);
+            if(value != "on" && value != "off") {
+                fprintf(stderr, "--event-season takes NAME=on or NAME=off (a season, such as christmas, or story)\n");
+                return 2;
+            }
+            if(!Manage::setEventSeason(name, value == "on", summary, error)) {
+                fprintf(stderr, "Couldn't change Automatic: %s\n", error.c_str());
+                return 1;
+            }
+        }
+        printf("%s\n", summary.c_str());
+        return 0;
+    }
+    if(!args.setEvent.empty()) {
+        std::string summary, error;
+        if(!Manage::setEvent(args.setEvent, summary, error)) {
+            fprintf(stderr, "Couldn't set the event: %s\n", error.c_str());
+            return 1;
+        }
+        printf("%s\n", summary.c_str());
+        return 0;
+    }
+    if(args.mods) {
+        std::string json, error;
+        if(!Manage::readMods(json, error)) {
+            fprintf(stderr, "Couldn't read the town: %s\n", error.c_str());
+            return 1;
+        }
+        nlohmann::json r = nlohmann::json::parse(json, nullptr, false);
+        // The event on at the next start, and its currencies' labels.
+        nlohmann::json currencies = nlohmann::json::array();
+        std::string today, list, e2;
+        if(Manage::eventsToday(today, e2) && Manage::eventsList(list, e2)) {
+            nlohmann::json t = nlohmann::json::parse(today, nullptr, false), cal = nlohmann::json::parse(list, nullptr, false);
+            std::string on = t["event"].is_object() ? t["event"].value("id", std::string()) : "";
+            for(auto& e : cal["events"])
+                if(!on.empty() && e.value("id", std::string()) == on && e["currencies"].is_array())
+                    currencies = e["currencies"];
+        }
+        for(auto& p : r["players"]) {
+            printf("Player %s: level %lld, XP %lld, money %lld, donuts %s\n", p.value("id", std::string()).c_str(),
+                   p.value("level", 0LL), p.value("xp", 0LL), p.value("money", 0LL),
+                   p["donuts"].is_number() ? std::to_string(p["donuts"].get<long long>()).c_str() : "none yet");
+            for(auto& c : currencies) {
+                std::string type = std::to_string(c.value("type", 0LL));
+                auto& have = p["currency"];
+                printf("  %s (currency:%s): %s\n", c.value("label", std::string()).c_str(), type.c_str(),
+                       have.is_object() && have.contains(type) ? std::to_string(have[type].get<long long>()).c_str() : "none yet");
+            }
+        }
+        if(r["players"].empty())
+            printf("No town yet.\n");
+        if(std::string u = Manage::undoableMod(); !u.empty())
+            printf("Undo would undo: %s\n", u.c_str());
+        return 0;
+    }
+    if(!args.mod.empty() || !args.skipAhead.empty() || args.finishAll || args.undoMod) {
+        // Checked before anything runs: a number that isn't one, or is too big to be one, is refused (exit 2).
+        auto whole = [](const std::string& text, long long& n) {
+            if(text.empty() || text.size() > 12 || text.find_first_not_of("0123456789") != std::string::npos)
+                return false;
+            n = std::stoll(text);
+            return true;
+        };
+        Manage::ModBatch batch;
+        batch.player = args.player;
+        batch.undoFirst = args.undoMod;
+        if(!args.mod.empty()) {
+            nlohmann::json changes = nlohmann::json::object();
+            for(auto& m : args.mod) {
+                size_t eq = m.find('=');
+                std::string k = m.substr(0, eq);
+                long long n = 0;
+                bool currency = k.rfind("currency:", 0) == 0 && k.size() > 9 &&
+                                k.find_first_not_of("0123456789", 9) == std::string::npos;
+                if(eq == std::string::npos || !(k == "donuts" || k == "money" || k == "level" || k == "xp" || currency) ||
+                   !whole(m.substr(eq + 1), n)) {
+                    fprintf(stderr, "--mod takes donuts=N, money=N, level=N, xp=N or currency:TYPE=N (N: a whole number)\n");
+                    return 2;
+                }
+                if(currency)
+                    changes["currency"][k.substr(9)] = n;
+                else
+                    changes[k] = n;
+            }
+            batch.changes = changes.dump();
+        }
+        long long hours = 0;
+        if(!args.skipAhead.empty() && (!whole(args.skipAhead, hours) || hours < 1 || hours > 24 * 30)) {
+            fprintf(stderr, "--skip-ahead takes a number of hours, 1 to 720\n");
+            return 2;
+        }
+        if(args.finishAll && !args.skipAhead.empty()) {
+            fprintf(stderr, "--finish-all and --skip-ahead: one or the other\n");
+            return 2;
+        }
+        batch.skipHours = args.finishAll ? Manage::kFinishHours : (int)hours;
+        if(thumbsonsRunning())
+            return 1;
+        std::string summary, error;
+        if(!Manage::applyMods(batch, summary, error)) {
+            if(!summary.empty())
+                printf("%s\n", summary.c_str());
+            fprintf(stderr, "%s\n", error.c_str());
+            return 1;
+        }
+        printf("%s\n", summary.c_str());
         return 0;
     }
     if(!args.setupFrom.empty()) {
@@ -470,7 +741,7 @@ int main(int argc, char** argv) {
         }
         HostPaths::ensure();
     }
-    if(interactive && !launched && args.testVideo.empty() && args.showPage.empty()) {
+    if(interactive && !launched && !args.play && args.testVideo.empty() && args.showPage.empty()) {
         // Every other start a player makes: the launcher welcomes them back, and Play starts the game.
         try {
             GlesBridge::initVideo();
@@ -519,15 +790,12 @@ int main(int argc, char** argv) {
     // While a new setup's downloads are on, the content folder is counted now and at quit (see the end of main).
     const long long contentAtStart = Settings::contentDownloadsForFirstSession() ? Manage::content().packages : -1;
     if(!args.noServer && !Backend::start()) {
-        // Another program on the server's port: the game would send the town to it. Say what to quit, and stop
-        // before anything of the game is loaded.
-        if(!Backend::problem().empty()) {
-            Log::error(TAG, "Not starting the game: %s", Backend::problem().c_str());
-            if(!args.probe)
-                MacUI::alert("The Thumbsons can't start", Backend::problem(), {"OK"});
-            return 3;
-        }
-        Log::error(TAG, "The built-in server could not start; the game will not be able to load the town");
+        // Another program on the server's port (the game would send the town to it), or no server at all: say why, and
+        // stop before anything of the game is loaded.
+        Log::error(TAG, "Not starting the game: %s", Backend::problem().c_str());
+        if(!args.probe)
+            MacUI::alert("The Thumbsons can't start", Backend::problem(), {"OK"});
+        return 3;
     }
 
     linker::init();
@@ -665,7 +933,24 @@ int main(int argc, char** argv) {
     // the ones the engine registered from JNI_OnLoad) are set up and restored before the GL surface exists.
     NimbleJava::setSymbolResolver([game](const char* name) { return linker::dlsym(game, name); });
     // Nimble's startup sends the first requests (director, device ID): the built-in server has to be up by then.
-    bool serverReady = args.noServer || Backend::waitReady(30000);
+    // Without it, or without the content's index, the game would only show EA's old "Cannot Connect to Server ... After
+    // January 24th 2025": say what's really wrong, and stop.
+    if(!args.noServer && !(Backend::waitReady(60000) && Backend::contentReady())) {
+        Log::error(TAG, "Not starting the game: %s", Backend::problem().c_str());
+        if(!args.probe)
+            MacUI::alert("The Thumbsons can't start", Backend::problem(), {"OK"});
+        Backend::stop();
+        _exit(3);  // the engine is loaded: its threads can't be joined (see the end of main)
+    }
+    // The game's language: the player's, unless its files aren't here and can't be had. Then English, this time.
+    Language::settle();
+    std::string language = Language::wanted();
+    if(language != "en" && !args.noServer && !Backend::languageReady(language)) {
+        Log::warn(TAG, "The game's files for the language %s aren't here and can't be downloaded: English this time", language.c_str());
+        language = "en";
+    }
+    Language::use(language);
+    Log::info(TAG, "Language: %s (chosen: %s)", language.c_str(), Language::choice().c_str());
     NimbleJava::applicationLaunch();
 
     auto sym = [&](const char* name) -> void* {
@@ -764,6 +1049,11 @@ int main(int argc, char** argv) {
         ptrReleased(env, bridgeCls, bx, pinch.cy, 1);
         pinch.active = false;
     };
+    // Something the player has to know. A test run writes it down instead of waiting for an answer.
+    auto tell = [&](const std::string& title, const std::string& text, const std::vector<std::string>& buttons) {
+        Log::info(TAG, "Told the player: %s: %s", title.c_str(), text.c_str());
+        return args.probe ? 0 : MacUI::alert(title, text, buttons);
+    };
     auto endTouches = [&] {
         // A modal dialog may have swallowed the mouse-up: lift whatever is down.
         if(mouseDown && ptrReleased) {
@@ -837,6 +1127,8 @@ int main(int argc, char** argv) {
                 SDL_RestoreWindow(win);
             } else if(what == "about") {
                 Log::info(TAG, "About window: %s", MacUI::checkAboutWindow().c_str());
+            } else if(what == "mods" || what.rfind("mods ", 0) == 0) {
+                Log::info(TAG, "Mods window: %s", MacUI::chooseModsFromMenu(what.size() > 5 ? what.substr(5) : "").c_str());
             } else if(what == "manage") {
                 Log::info(TAG, "Manage window: %s", MacUI::chooseManageFromMenu().c_str());
             } else if(what.rfind("size ", 0) == 0) {
@@ -949,7 +1241,9 @@ int main(int argc, char** argv) {
             case SDL_EVENT_KEY_DOWN:
                 if(paused)
                     break;
-                if(ev.key.key == SDLK_F && (ev.key.mod & SDL_KMOD_GUI) && !ev.key.repeat) {
+                if(ev.key.key == SDLK_M && (ev.key.mod & SDL_KMOD_GUI) && (ev.key.mod & SDL_KMOD_SHIFT) && !ev.key.repeat) {
+                    MacUI::requestMods();  // the app menu's Mods… (when the menu doesn't take the key itself)
+                } else if(ev.key.key == SDLK_F && (ev.key.mod & SDL_KMOD_GUI) && !ev.key.repeat) {
                     SDL_Window* win = SDL_GL_GetCurrentWindow();
                     bool fs = (SDL_GetWindowFlags(win) & SDL_WINDOW_FULLSCREEN) != 0;
                     SDL_SetWindowFullscreen(win, !fs);
@@ -1067,9 +1361,6 @@ int main(int argc, char** argv) {
         oglesRender(env, bridgeCls);
 
         if(!started) {
-            if(!serverReady && !args.probe)
-                MacUI::alert("The Thumbsons", "The built-in save server didn't start, so the game can't load your "
-                             "town. Details are in logs/backend.log, in the data folder.", {"OK"});
             // ScorpioOGLESRenderer.onDrawFrame: first frame -> ScorpioJNI.start() -> init(plist) + LifecycleOnCreate.
             Log::info(TAG, "ScorpioJNI.init");
             jstring jplist = env->NewStringUTF(plist.c_str());
@@ -1087,6 +1378,26 @@ int main(int argc, char** argv) {
             Log::info(TAG, "Engine started");
         }
 
+        if(static Clock::time_point serverCheck; !args.noServer && Clock::now() >= serverCheck) {
+            serverCheck = Clock::now() + std::chrono::seconds(1);
+            if(!Backend::keepRunning()) {
+                endTouches();
+                if(tell("Your town isn't being saved",
+                        "The Thumbsons' save server stopped, and starting it again didn't help. What you do from now on "
+                        "may be lost.\n\nQuit The Thumbsons and open it again.",
+                        {"Quit", "Keep Playing"}) == 0 && !args.probe)
+                    running = false;
+            }
+        }
+        if(MacUI::takeModsRequest()) {
+            endTouches();
+            if(std::string shown = MacUI::showMods(true); !shown.empty())
+                Log::info(TAG, "Mods window showed: %s", shown.c_str());
+            if(Manage::requested().kind == Manage::Pending::MODS) {
+                Log::info(TAG, "Quitting to apply mods, then opening again");
+                running = false;
+            }
+        }
         if(MacUI::takeManageRequest()) {
             endTouches();
             if(std::string shown = MacUI::showManage(); !shown.empty())
@@ -1262,18 +1573,26 @@ int main(int argc, char** argv) {
         lcDestroy(env, scorpioCls);
     NimbleJava::applicationQuit();
     // Stop the server only after the game's last requests are answered, then back up the town at rest.
-    bool ownServer = Backend::owned();
+    // (With a server that died for good there's still a town to back up, as it was last saved.)
+    bool ownServer = Backend::owned(), hadServer = Backend::launched();
     Backend::stop();
-    if(ownServer)
+    if(hadServer)
         Saves::backup("after playing");
     // A new setup's downloads switch off after a session in which the town was saved and nothing new had to be
     // downloaded: then the game has its content. (The game can save the town before its content download is done,
-    // so a saved town alone doesn't say that.)
+    // so a saved town alone doesn't say that; nor does a session offline, when what was missing couldn't come.)
+    if(hadServer && Backend::contentFailed())
+        Log::warn(TAG, "Some of the content the game asked for couldn't be downloaded: it's asked for again next time");
     if(ownServer && contentAtStart >= 0 &&
-       Settings::finishedSession(Saves::changedSince(sessionStart) && Manage::content().packages == contentAtStart))
+       Settings::finishedSession(Saves::changedSince(sessionStart) && Manage::content().packages == contentAtStart &&
+                                 !Backend::contentFailed()))
         Log::info(TAG, "The game has its content, and the town was saved: content downloads are off again");
-    if(std::string done = Manage::runRequested(); !done.empty())
+    std::string failed, why;
+    if(std::string done = Manage::runRequested(failed, why); !done.empty())
         Log::info(TAG, "%s", done.c_str());
+    if(!failed.empty())
+        tell(failed, why, {"OK"});
+    Manage::reopenIfRequested();
     GlesBridge::close();
     _exit(0);  // the engine owns threads we can't join cleanly yet
 }

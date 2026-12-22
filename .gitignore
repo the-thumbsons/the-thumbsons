@@ -22,3 +22,6 @@ __pycache__/
 
 # The save server at the pinned commit with deps/patches applied (tools/get_deps.sh). Bundled into the app.
 /third_party/gameserver-reborn/
+
+# Promo renders: made again from promo/src.
+/promo/out/

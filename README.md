@@ -12,7 +12,15 @@ hidden while you play and stops when you quit. You bring your own copy of the ga
 - Runs the real game on M1 and newer Macs, in a resizable window or full screen
 - Works offline once the game's content has downloaded
 - Backs up your town before and after every session, with one-click restore
-- Imports a town from elsewhere: drop its `.land` file on the launcher
+- Imports a town from elsewhere: a `.land`, a `.pb`, the game's own save file or a backup, alone or in a zip, 7z
+  or folder. Drop it on the launcher
+- Seasonal events come back by themselves: Halloween in October, Christmas in December, and the rest of the year's
+  holidays, each from the latest year the game ran it. Or choose any event yourself, play it again and again, or
+  start the game on a date of your choosing
+- Mods: set your donuts, money, level, XP and event currency, skip time ahead or finish everything now, from the
+  launcher or in the game (Cmd+Shift+M)
+- The game in its own languages: English, Spanish, Portuguese, French, German, Italian, Russian, Korean, Chinese and
+  more (the app's own windows are in English)
 - Checks your copy of the game against EA's signature before setting anything up
 - Nothing leaves your Mac except the game's content downloads, and only while they're on
 
@@ -32,16 +40,34 @@ hidden while you play and stops when you quit. You bring your own copy of the ga
 ## First start
 Drop your copy of the game on the launcher, or press Install. Leave content downloads ticked and press Play. The
 game asks for your age, shows EA's user agreement and downloads its updates, which takes a while the first time.
-Then choose to play without an account. After that, the launcher says Welcome back and Play goes straight in.
+Then choose to play without an account: with no town imported, the game starts a new one. After that, the launcher
+says Welcome back and Play goes straight in.
 
 ## Your town
 Your town lives in `~/Library/Application Support/The Thumbsons/`, and the 20 newest backups are kept. **Settings**,
-at the top right of the launcher, backs up and restores the town, imports one, switches content downloads, checks
-your files, and saves a log for bug reports with keys and tokens taken out.
+at the top right of the launcher, backs up and restores the town, imports one, sets the game's language, switches
+content downloads, checks your files, and saves a log for bug reports with keys and tokens taken out.
+
+## Events and mods
+The game decides its events by its own date, so The Thumbsons sets the game's date to the same day in an earlier
+year: on December 20, 2026, the game plays December 20, 2023, and Christmas 2023 is on. That's **Automatic**, on
+for everyone. **Mods**, at the top right of the launcher or Cmd+Shift+M in the game, also lets you choose one event
+(it plays from its first day, then goes back to Automatic, or starts again with Repeat), start the game on any day
+from 2014 to September 25, 2024, leave seasons out of Automatic, or switch events off. It also sets your donuts,
+money, level, XP and the event's currencies, and skips time ahead or finishes everything at once. Each change backs
+your town up first and can be undone. In the game, changes wait for Apply and Restart, which quits and opens the
+game again with them.
+
+## If it says "Cannot Connect to Server"
+The game's message goes on "After January 24th 2025, the TSTO servers will no longer be available". The Thumbsons
+doesn't use those servers. In versions 1.0.0 to 1.0.2 new players got it because of a bug: install the latest version
+over the old one and press Play. If you still see it, open Settings on the launcher, choose Save a Log for a Bug
+Report, and [open an issue](../../issues) with it.
 
 ## Limits
 - Only version 4.69.5 of the Android game works: the app is made for that exact engine.
 - New players depend on EA's content server staying up. Installed copies keep their content.
+- An event needs its content: with downloads off, only events whose content is already on your Mac show.
 - Tested on one Mac so far (an M2). Reports from other Macs are welcome.
 
 ## Build it yourself

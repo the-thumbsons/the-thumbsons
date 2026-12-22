@@ -17,7 +17,7 @@ add_executable(thumbsons-host
     src/java/prefs.cpp
     src/java/java_std.cpp src/java/nimble_java.cpp
     src/apk/zip.cpp src/apk/arsc.cpp src/apk/axml.cpp src/apk/signing.cpp
-    src/setup/setup.cpp src/settings.cpp src/manage.cpp
+    src/setup/setup.cpp src/settings.cpp src/language.cpp src/manage.cpp
 )
 # The game build The Thumbsons checks a player's copy against: APK_* and LIBSCORPIO_SHA256 from deps/versions.env.
 set(THUMBSONS_VERSIONS_FILE "${CMAKE_SOURCE_DIR}/../deps/versions.env")

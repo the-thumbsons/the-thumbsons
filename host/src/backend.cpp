@@ -20,7 +20,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <fstream>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <vector>
@@ -34,6 +36,8 @@ const int kPort = 4242;
 
 pid_t g_pid = -1;
 bool g_stopping = false;
+bool g_launched = false;       // start() has launched a server this session
+bool g_contentFailed = false;  // a download failed, by the log of a server that has died since
 int g_lifeline = -1;  // write end of the server's stdin; closing it (or dying) tells the server to exit
 
 bool isFile(const std::string& p) {
@@ -178,6 +182,10 @@ bool writeConfig(const std::string& server, const std::string& path) {
     else
         c.erase("thumbsonsContentOrigin");
     c["thumbsonsContentMisses"] = HostPaths::backendDir() + "content-misses.json";
+    // The game's own copies of the town: they change with the server's when the clock goes back or a mod is applied.
+    c["thumbsonsGameSaves"] = noSlash(HostPaths::dataDir() + "files/save");
+    // Which event the game plays (thumbsons-events.js in the server).
+    c["thumbsonsEvents"] = nlohmann::json::parse(Settings::eventsJson());
     for(const char* older : {"springfieldContentDownloads", "springfieldContentOrigin", "springfieldContentMisses"})
         c.erase(older);  // the same settings, under the app's older name
     Log::info(TAG, downloads ? "Content: %s; missing packages are downloaded from the game's content server"
@@ -237,9 +245,31 @@ bool Backend::owned() {
     return g_pid > 0;
 }
 
+bool Backend::launched() {
+    return g_launched;
+}
+
 namespace {
 
 std::string g_problem;
+
+// The server couldn't start, for `reason`: says so to the player (problem()), and that the town is safe. Always false.
+bool cantStart(const std::string& reason) {
+    g_problem = "The save server, which keeps your town, couldn't start: " + reason +
+                "\n\nYour town is safe: nothing was changed. If it keeps happening, open The Thumbsons again and use "
+                "Settings > Save a Log for a Bug Report.";
+    return false;
+}
+
+// Why the server stopped before it was ready, from its log: the line it ends with ("Can't start: ...").
+std::string whyItStopped() {
+    static const std::string mark = "Can't start: ";
+    std::ifstream f(HostPaths::logsDir() + "backend.log");
+    for(std::string line; std::getline(f, line);)
+        if(line.compare(0, mark.size(), mark) == 0)
+            return line.substr(mark.size()) + ".";
+    return "it stopped on its own.";
+}
 
 // GET `path` from 127.0.0.1:4242, within `timeoutMs`. True with the body when the answer is 200.
 bool localGet(const std::string& path, std::string& body, int timeoutMs) {
@@ -345,19 +375,22 @@ bool Backend::start() {
     std::string node = findNode();
     if(node.empty()) {
         Log::error(TAG, "node was not found: the built-in server can't start");
-        return false;
+        return cantStart("a part of the app is missing (node). Download The Thumbsons again and replace this copy.");
     }
     std::string server = findServer();
     if(server.empty()) {
         Log::error(TAG, "The built-in server is missing. The app carries it in Contents/Resources/server; a "
                         "development build uses third_party/gameserver-reborn (tools/get_deps.sh makes it).");
-        return false;
+        return cantStart("a part of the app is missing (the server). Download The Thumbsons again and replace this copy.");
     }
     std::string base = HostPaths::backendDir();
-    FileUtil::mkdirRecursive(base);
+    HostPaths::makeDir(base);
+    // A new player has no saves folder, and the server's players' database (saves/users.db) needs one. The server
+    // makes it too; here it's made before anything else reads the data folder.
+    HostPaths::makeDir(HostPaths::root() + "saves");
     std::string config = base + "config.json";
     if(!writeConfig(server, config))
-        return false;
+        return cantStart("its settings can't be written in the data folder (" + noSlash(HostPaths::root()) + ").");
     std::string watchdog = base + "thumbsons-watchdog.cjs";
     {
         std::ofstream f(watchdog, std::ios::trunc);
@@ -371,10 +404,11 @@ bool Backend::start() {
 
     int fds[2];
     if(pipe(fds) != 0) {
-        Log::error(TAG, "pipe failed: %s", strerror(errno));
+        int e = errno;
+        Log::error(TAG, "pipe failed: %s", strerror(e));
         if(logFd >= 0)
             close(logFd);
-        return false;
+        return cantStart(std::string(strerror(e)) + ".");
     }
     fcntl(fds[0], F_SETFD, FD_CLOEXEC);
     fcntl(fds[1], F_SETFD, FD_CLOEXEC);
@@ -424,10 +458,11 @@ bool Backend::start() {
     if(rc != 0) {
         Log::error(TAG, "Could not start the server: %s", strerror(rc));
         close(fds[1]);
-        return false;
+        return cantStart(std::string(strerror(rc)) + ".");
     }
     g_pid = pid;
     g_lifeline = fds[1];
+    g_launched = true;
     Log::info(TAG, "Started the built-in server (pid %d) from %s", (int)pid, server.c_str());
     return true;
 }
@@ -438,10 +473,70 @@ bool Backend::waitReady(int timeoutMs) {
         if(portOpen())
             return true;
         if(g_lifeline >= 0 && !childAlive())
-            return false;
+            return cantStart(whyItStopped());
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
     }
     Log::warn(TAG, "The server did not answer within %d ms", timeoutMs);
+    return cantStart("it took too long. Press Play to try again.");
+}
+
+bool Backend::contentReady() {
+    struct stat st;
+    if(stat((HostPaths::contentDir() + "dlc/DLCIndex.zip").c_str(), &st) == 0 && st.st_size > 0)
+        return true;
+    std::string body;
+    if(localGet("/dlc/dlc/DLCIndex.zip", body, 30000))
+        return true;
+    if(!Settings::contentDownloads())
+        g_problem = "The game's content isn't on this Mac yet, and downloading it is off.\n\nOpen The Thumbsons again, "
+                    "tick \"Download the game's content\" (or turn it on in Settings), then press Play.";
+    else
+        g_problem = "The game's content couldn't be downloaded.\n\nCheck that this Mac is online, then open The "
+                    "Thumbsons and press Play again. If it is online, EA's content server may be down: try again later.";
+    return false;
+}
+
+bool Backend::languageReady(const std::string& code) {
+    std::string body;
+    if(!localGet("/thumbsons/language/" + code, body, 60000))
+        return false;
+    nlohmann::json j = nlohmann::json::parse(body, nullptr, false);
+    return j.is_object() && j.value("ready", false);
+}
+
+bool Backend::keepRunning() {
+    using Clock = std::chrono::steady_clock;
+    static bool lost = false, gaveUp = false;  // lost: ours died, and isn't back yet
+    static std::deque<Clock::time_point> tries;
+    if(g_stopping || gaveUp || (!lost && (g_lifeline < 0 || childAlive())))
+        return true;
+    // Its log is about to be put aside by the next one's: a download that failed is remembered for the session.
+    g_contentFailed = contentFailed();
+    if(g_lifeline >= 0)
+        close(g_lifeline);
+    g_lifeline = -1;
+    while(!tries.empty() && Clock::now() - tries.front() > std::chrono::minutes(10))
+        tries.pop_front();
+    if(tries.size() >= 5) {
+        gaveUp = true;
+        Log::error(TAG, "The save server stopped again: not starting it any more");
+        return false;
+    }
+    tries.push_back(Clock::now());
+    Log::warn(TAG, "The save server stopped while the game was running: starting it again (its log is backend.prev.log)");
+    lost = !start();
+    if(lost)
+        Log::error(TAG, "It didn't start again: %s", problem().c_str());
+    return true;
+}
+
+bool Backend::contentFailed() {
+    if(g_contentFailed)
+        return true;
+    std::ifstream f(HostPaths::logsDir() + "backend.log");
+    for(std::string line; std::getline(f, line);)
+        if(line.find("Content: couldn't download ") != std::string::npos)
+            return true;
     return false;
 }
 
@@ -474,17 +569,17 @@ void Backend::stop() {
     waitExit(1000);
 }
 
-// Runs the server's town checker (src/thumbsons-town.js) on FILE with the app's node: one line of JSON back.
-bool Backend::checkTown(const std::string& file, TownCheck& out, std::string& error) {
-    out = TownCheck{};
+// Runs one of the server's scripts with the app's node; `text` gets all it printed.
+static bool runToolText(const std::vector<std::string>& args, std::string& text, std::string& error, int seconds) {
+    text.clear();
     std::string node = findNode(), server = findServer();
-    if(node.empty() || server.empty() || !readable(server + "src/thumbsons-town.js")) {
-        error = "The built-in server's town checker is missing.";
+    if(node.empty() || server.empty() || args.empty() || !readable(server + args[0])) {
+        error = "The built-in server's " + (args.empty() ? std::string("script") : args[0]) + " is missing.";
         return false;
     }
     int fds[2];
     if(pipe(fds) != 0) {
-        error = std::string("Can't check the town: ") + strerror(errno);
+        error = std::string("Can't run the built-in server's script: ") + strerror(errno);
         return false;
     }
     posix_spawn_file_actions_t fa;
@@ -504,7 +599,8 @@ bool Backend::checkTown(const std::string& file, TownCheck& out, std::string& er
     for(auto& e : env)
         envp.push_back((char*)e.c_str());
     envp.push_back(nullptr);
-    std::vector<std::string> argv = {node, "src/thumbsons-town.js", "check", file};
+    std::vector<std::string> argv = {node};
+    argv.insert(argv.end(), args.begin(), args.end());
     std::vector<char*> argp;
     for(auto& a : argv)
         argp.push_back((char*)a.c_str());
@@ -516,13 +612,12 @@ bool Backend::checkTown(const std::string& file, TownCheck& out, std::string& er
     close(fds[1]);
     if(rc != 0) {
         close(fds[0]);
-        error = std::string("Can't check the town: ") + strerror(rc);
+        error = std::string("Can't run the built-in server's script: ") + strerror(rc);
         return false;
     }
-    // Read its answer, for 15 seconds at most.
-    std::string text;
+    // Read its answer, for `seconds` at most.
     fcntl(fds[0], F_SETFL, O_NONBLOCK);
-    auto end = std::chrono::steady_clock::now() + std::chrono::seconds(15);
+    auto end = std::chrono::steady_clock::now() + std::chrono::seconds(seconds);
     int status = 0;
     bool exited = false;
     while(std::chrono::steady_clock::now() < end) {
@@ -542,7 +637,47 @@ bool Backend::checkTown(const std::string& file, TownCheck& out, std::string& er
     if(!exited) {
         kill(pid, SIGKILL);
         waitpid(pid, &status, 0);
-        error = "Checking the town took too long.";
+        error = "The built-in server's script took too long.";
+        return false;
+    }
+    while(!text.empty() && (text.back() == '\n' || text.back() == '\r'))
+        text.pop_back();
+    if(text.empty()) {
+        error = "The built-in server's script gave no answer.";
+        return false;
+    }
+    return true;
+}
+
+bool Backend::runTool(const std::vector<std::string>& args, std::string& out, std::string& error, int seconds) {
+    std::string text;
+    out.clear();
+    if(!runToolText(args, text, error, seconds))
+        return false;
+    size_t nl = text.rfind('\n');
+    out = nl == std::string::npos ? text : text.substr(nl + 1);
+    return true;
+}
+
+bool Backend::runToolLines(const std::vector<std::string>& args, std::vector<std::string>& lines, std::string& error,
+                           int seconds) {
+    std::string text;
+    lines.clear();
+    if(!runToolText(args, text, error, seconds))
+        return false;
+    std::stringstream in(text);
+    for(std::string line; std::getline(in, line);)
+        if(!line.empty())
+            lines.push_back(line);
+    return true;
+}
+
+bool Backend::checkTown(const std::string& file, TownCheck& out, std::string& error) {
+    out = TownCheck{};
+    std::string text;
+    if(!runTool({"src/thumbsons-town.js", "check", file}, text, error, 15)) {
+        if(error.find("missing") != std::string::npos)
+            error = "The built-in server's town checker is missing.";
         return false;
     }
     nlohmann::json j = nlohmann::json::parse(text, nullptr, false);
@@ -555,4 +690,16 @@ bool Backend::checkTown(const std::string& file, TownCheck& out, std::string& er
     out.buildings = j.value("buildings", 0);
     out.problem = j.value("error", std::string());
     return true;
+}
+
+std::string Backend::configPath() {
+    return HostPaths::backendDir() + "config.json";
+}
+
+bool Backend::writeServerConfig() {
+    std::string server = findServer();
+    if(server.empty())
+        return false;
+    HostPaths::makeDir(HostPaths::backendDir());
+    return writeConfig(server, configPath());
 }

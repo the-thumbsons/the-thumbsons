@@ -87,6 +87,44 @@ button.big:disabled{background:rgba(255,255,255,.13);color:rgba(255,255,255,.55)
 .bar .help h2{margin:0;font-size:12px;font-weight:600;color:var(--faint);letter-spacing:.3px}
 .bar .help .buttons{margin-top:6px}
 .bar .help .small{display:block;margin-top:6px}
+.gear.mods{right:150px}
+.mods main{position:absolute;left:40px;right:40px;top:134px;bottom:112px}
+.mods #all{display:grid;grid-template-columns:1.25fr 1fr;grid-template-rows:auto 1fr;gap:14px;height:100%}
+.mods .card.tall{grid-row:span 2}
+.seg{display:flex;gap:6px;margin:8px 0 4px}
+.seg button.on,.seasons button.on{background:var(--go);border-color:transparent}
+.seasons{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-top:8px}
+.seasons .season{display:flex;gap:4px}
+.seasons .season button{flex:1;text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.seasons select{flex:0 0 64px;font:inherit;font-size:12px;border-radius:8px;background:rgba(255,255,255,.1);color:#fff;border:1px solid rgba(255,255,255,.18)}
+.today{margin-top:6px;padding:8px 10px;border-radius:10px;background:rgba(0,0,0,.26);font-size:12.5px}
+.today b{font-weight:600}
+input.find{width:100%;margin-top:8px;font:inherit;padding:6px 10px;border-radius:8px;border:1px solid rgba(255,255,255,.18);background:rgba(0,0,0,.25);color:#fff}
+.fields{display:grid;grid-template-columns:70px 1fr;gap:8px 10px;align-items:center;margin-top:8px}
+.fields span{color:var(--faint)}
+.fields input{font:inherit;padding:5px 9px;border-radius:8px;border:1px solid rgba(255,255,255,.18);background:rgba(0,0,0,.25);color:#fff;width:100%}
+.queued{color:var(--ok)}
+.row.other{margin-top:8px;border-top:0;font-size:12.5px}
+.who.lang{margin-top:10px;color:inherit;font-size:13px}
+.mods #all{grid-template-rows:1fr auto}
+.fields.two{grid-template-columns:52px 1fr 34px 1fr}
+.who{display:flex;align-items:center;gap:8px;margin-top:4px;font-size:12px;color:var(--faint)}
+.who select,.currencies select{font:inherit;font-size:12px;border-radius:8px;background:rgba(255,255,255,.1);color:#fff;border:1px solid rgba(255,255,255,.18)}
+.currencies{flex:1;min-height:0;overflow:auto;margin-top:10px}
+.currencies .fields{grid-template-columns:1fr 104px;gap:5px 10px;margin-top:4px}
+.row.off{opacity:.5}
+.pane{display:flex;flex-direction:column;flex:1;min-height:0}
+.pane[hidden],.seasons[hidden],.list[hidden]{display:none}
+.tabs button.view{box-shadow:inset 0 -2px 0 #fff}
+.coming{margin-top:6px;font-size:12px;color:var(--faint);line-height:1.45}
+.switches{display:grid;grid-template-columns:repeat(3,1fr);gap:8px 10px;margin-top:8px;font-size:12.5px}
+.switches label,label.check{display:flex;gap:6px;align-items:center}
+.switches label{margin-top:0}
+h2.head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+h2.head .who{margin:0;font-weight:400}
+label.check{margin-top:8px;font-size:12px;color:var(--faint)}
+input[type=date]{font:inherit;padding:5px 9px;border-radius:8px;border:1px solid rgba(255,255,255,.18);background:rgba(0,0,0,.25);color:#fff;color-scheme:dark}
+button.big.long{font-size:15px;letter-spacing:1px}
 [hidden]{display:none!important}
 )CSS";
 
@@ -193,6 +231,7 @@ const char* const kSetupBody = R"HTML(
 <div class="page setup">
 <div id="art"></div><div class="shade"></div>
 <div class="brand"><div class="name">The Thumbsons</div></div>
+<button class="gear mods" id="mods" onclick="if (stage === 'welcome') post({do: 'mods'})" hidden><svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor" aria-hidden="true"><path d="M3 6h11v2H3zm0 5h7v2H3zm0 5h11v2H3zm14-11h2v4h2v2h-2v4h-2v-4h-2V9h2z"/></svg>Mods</button>
 <button class="gear" id="settings" onclick="if (stage !== 'working') post({do: 'settings'})"><svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M10.5 2h3l.5 3 2 .9 2.5-1.8 2.1 2.1-1.8 2.5.9 2 3 .5v3l-3 .5-.9 2 1.8 2.5-2.1 2.1-2.5-1.8-2 .9-.5 3h-3l-.5-3-2-.9-2.5 1.8-2.1-2.1 1.8-2.5-.9-2-3-.5v-3l3-.5.9-2-1.8-2.5 2.1-2.1 2.5 1.8 2-.9zM12 8.6a3.4 3.4 0 1 0 0 6.8a3.4 3.4 0 1 0 0-6.8z"/></svg>Settings</button>
 <main>
 <section id="start">
@@ -223,6 +262,7 @@ const char* const kSetupBody = R"HTML(
   <h1>Welcome back</h1>
   <p id="welcomeLine">Your town is on this Mac, backed up before and after every session.</p>
   <div class="facts">
+    <div><span>Event</span><b id="eventNow">—</b></div>
     <div><span>Last backup</span><b id="lastBackup"></b></div>
     <div><span>Game</span><b id="gameSize"></b><button id="deleteGame" onclick="post({do:'deletegame'})">Delete…</button></div>
   </div>
@@ -284,18 +324,23 @@ function welcome(s) {
   stage = 'welcome';
   const b = s.backups[0], c = s.content;
   $('lastBackup').textContent = b ? when(b.name) : 'None yet';
+  $('welcomeLine').textContent = b ? 'Your town is on this Mac, backed up before and after every session.'
+      : 'Press Play to go to your town. It\'s kept on this Mac, and backed up before and after every session.';
   $('gameSize').textContent = gb(s.gameFile.bytes);
   $('welcomeDownloads').hidden = c.packages > 0 || c.downloads;
+  $('mods').hidden = false;
+  if (s.event) $('eventNow').textContent = s.event;
   show('welcome');
   bar('Ready', 'done', 'Play', true);
 }
 // After Settings closes: what's true now, if Welcome back is showing.
 function refresh(s) { if (stage === 'welcome') welcome(s); }
 // After a town was dropped and imported.
-function imported(s) { refresh(s); $('welcomeLine').textContent = 'Town imported. Your town as it was is in the backups.'; }
+function imported(s) { refresh(s); $('welcomeLine').textContent = 'Town imported. ' + (s.backups.length ? 'Your town as it was is in the backups.' : 'Press Play to go to it.'); }
 // After Delete: the page a new player sees.
 function fresh() {
   stage = 'start';
+  $('mods').hidden = true;
   show('start');
   bar('Not installed', '', 'Install', true);
 }
@@ -315,7 +360,8 @@ const char* const kManageBody = R"HTML(
 <section id="all">
   <div class="card tall">
     <h2>Your town</h2>
-    <p>Your town is backed up by itself before and after each session, and the newest 20 backups are kept. Import a Town takes a town from elsewhere: a .land file, or a zip or folder with one in it.</p>
+    <p>Your town is backed up by itself before and after each session, and the newest 20 backups are kept. Import a Town takes a town from elsewhere: its file, or a zip, 7z or folder with it.</p>
+    <div class="row other" id="other" hidden><span id="otherText"></span><button onclick="post({do:'switch'})">Switch to It…</button></div>
     <div class="list" id="backups"></div>
     <div class="buttons"><button onclick="post({do:'backup'})">Back Up Now</button><button onclick="post({do:'import'})">Import a Town…</button><span class="small" id="backupNote"></span></div>
   </div>
@@ -326,6 +372,8 @@ const char* const kManageBody = R"HTML(
     <label><input type="checkbox" id="downloads" onchange="post({do:'downloads', on:this.checked})">
       <span>Download content the game asks for that isn't here yet</span></label>
     <p class="small" id="downloadsNote"></p>
+    <div class="who lang">Game language <select id="language" onchange="post({do:'language', code:this.value})"></select></div>
+    <p class="small" id="languageNote">The game's own translations, from the next time you play. A new one downloads about 40 MB first.</p>
   </div>
   <div class="card">
     <h2>The game file</h2>
@@ -362,6 +410,10 @@ function render(s) {
     list.appendChild(row);
   }
   if (!s.backups.length) list.textContent = 'No backups yet.';
+  const o = s.otherTown;
+  $('other').hidden = !o;
+  if (o) $('otherText').textContent = 'Another town is kept here, one the game doesn\'t open: level ' + o.level + ', ' +
+    o.buildings.toLocaleString('en') + ' buildings' + (o.savedOn ? ', saved ' + o.savedOn : '') + '.';
   $('contentText').textContent = s.content.packages.toLocaleString('en') + ' packages, ' + gb(s.content.bytes);
   $('contentFolder').textContent = 'In ' + s.content.folder;
   $('contentFolder').title = s.content.folder;
@@ -369,6 +421,9 @@ function render(s) {
   $('downloadsNote').textContent = s.content.downloads
     ? (s.content.firstSession ? 'On until the game has its content and has saved your town. ' : 'On. ') + 'Changes apply the next time you play.'
     : 'Off: nothing is downloaded. Changes apply the next time you play.';
+  const option = (value, text) => { const x = document.createElement('option'); x.value = value; x.textContent = text; return x; };
+  $('language').replaceChildren(option('auto', 'Same as this Mac (' + s.language.macs + ')'), ...s.language.all.map((l) => option(l.code, l.name)));
+  $('language').value = s.language.choice;
   $('setupText').textContent = s.setup;
 }
 function noted(id, text) { $(id).textContent = text; }
@@ -382,6 +437,299 @@ function report(lines) {
     $('report').appendChild(li);
   }
 }
+</script>
+)HTML";
+
+// Mods: which event the game plays, and changes to the town (donuts, money, level, time). From the launcher they
+// happen at once; over the game they're gathered, and Apply and Restart quits, applies them and opens the game again.
+const char* const kModsBody = R"HTML(
+<div class="page manage mods">
+<div id="art"></div><div class="shade"></div>
+<div class="brand"><h1 class="name">Mods</h1><div class="tag">Events by the calendar, and your town your way.</div></div>
+<main>
+<section id="all">
+  <div class="card tall">
+    <h2>Events</h2>
+    <div class="seg tabs"><button id="t-auto" onclick="tab('auto')">Automatic</button><button id="t-pick" onclick="tab('pick')">Pick</button><button id="t-date" onclick="tab('date')">Date</button><button id="t-off" onclick="tab('off')">Off</button></div>
+    <div class="today" id="today">…</div>
+    <div class="pane" id="p-auto">
+      <div class="coming" id="coming"></div>
+      <p class="small">Today's date in the newest year that had an event on it, holidays first. These take part:</p>
+      <div class="switches" id="switches"></div>
+      <div class="buttons"><button id="useAuto" onclick="pick('auto')">Use Automatic</button></div>
+    </div>
+    <div class="pane" id="p-pick" hidden>
+      <input class="find" id="find" placeholder="All events: type to find one" oninput="findEvents()">
+      <div class="seasons" id="seasons"></div>
+      <div class="list" id="found" hidden></div>
+      <label class="check"><input type="checkbox" id="repeat" onchange="repeatChanged()"> Repeat: when the event ends, its first day comes again</label>
+    </div>
+    <div class="pane" id="p-date" hidden>
+      <p class="small">The game's clock starts on this day and runs from there; whatever event the game had on is on. Up to 25 Sep 2024, when EA's farewell began.</p>
+      <div class="buttons"><input type="date" id="date" min="2014-01-01" max="2024-09-25"><button onclick="chooseDate()">Start there</button></div>
+    </div>
+    <div class="pane" id="p-off" hidden>
+      <p class="small">The game runs on today's real date, with no event: they're all over.</p>
+      <div class="buttons"><button id="useOff" onclick="pick('off')">Turn events off</button></div>
+    </div>
+  </div>
+  <div class="card">
+    <h2 class="head">Your town <span class="who" id="who" hidden>Player <select id="player" onchange="choosePlayer()"></select></span></h2>
+    <div class="fields two">
+      <span>Donuts</span><input id="donuts" type="number" min="0" max="1000000" step="1">
+      <span>Money</span><input id="money" type="number" min="0" max="2000000000" step="1">
+      <span>Level</span><input id="level" type="number" min="1" max="939" step="1">
+      <span>XP</span><input id="xp" type="number" min="0" max="2000000000" step="1">
+    </div>
+    <div class="currencies" id="currencies"></div>
+    <div class="buttons"><button onclick="setTown()">Set</button><span class="small" id="townNote"></span></div>
+  </div>
+  <div class="card">
+    <h2>Time</h2>
+    <p class="small">Building and waiting move along; the date and events stay.</p>
+    <div class="buttons"><button onclick="skip(1)">Skip 1 hour</button><button onclick="skip(8)">8 hours</button><button onclick="skip(24)">24 hours</button><button onclick="skip(168)" title="A week ahead: every build, job and wait is done">Finish everything now</button></div>
+  </div>
+</section>
+</main>
+<div class="bar">
+  <div class="info">
+    <div class="status" id="status">Ready</div>
+    <div class="buttons"><button id="undo" onclick="undo()" hidden>Undo</button><span class="small" id="note"></span></div>
+  </div>
+  <button class="big" id="done" onclick="done()">Done</button>
+</div>
+</div>
+<script>
+paint('manage');
+let S = {}, queue = {}, who = '', view = '';
+const FINISH = 168;
+const player = () => (S.players || []).find((p) => p.id === who) || (S.players || [])[0];
+const fmt = (n) => Number(n).toLocaleString('en');
+const day = (ms) => new Date(ms).toLocaleDateString('en', {month: 'short', day: 'numeric'});
+const tabOf = (mode) => ({pinned: 'pick', date: 'date', off: 'off'})[mode] || 'auto';
+const longDay = (ms) => new Date(ms).toLocaleDateString('en-GB', {day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC'});
+function render(s) {
+  S = s;
+  const ev = s.events || {mode: 'auto'};
+  if (!view) view = tabOf(ev.mode);
+  const t = s.today;
+  $('today').innerHTML = '';
+  const b = document.createElement('b');
+  b.textContent = t && t.event ? t.event.name : 'No event';
+  $('today').append({pinned: 'Pinned: ', off: 'Off: ', date: 'Date: '}[ev.mode] || 'Today: ', b);
+  if (t && t.event) $('today').append(' · until ' + day(t.pinnedEnds || t.event.endsAt) + (ev.mode === 'pinned' ? (t.repeat ? ', then again' : ', then Automatic') : ''));
+  if (t && ev.mode === 'date') $('today').append(' · the game\'s date ' + longDay(t.gameNow));
+  if (t && t.note) $('today').append(' · ' + t.note);
+  const next = ((t && t.upcoming) || []).slice(1, 5);
+  $('coming').textContent = next.length ? 'Then: ' + next.map((u) => (u.event ? u.event.name : 'no event') + ' from ' + day(u.at)).join(' · ') : '';
+  switches();
+  $('repeat').checked = queue.repeat !== undefined ? queue.repeat : !!ev.repeat;
+  if (!$('date').value) $('date').value = ev.date || (t ? new Date(Math.min(Math.max(t.gameNow, Date.parse('2014-01-01')), Date.parse('2024-09-25'))).toISOString().slice(0, 10) : '');
+  modeButtons();
+  seasons();
+  findEvents();
+  const ps = s.players || [];
+  if (!ps.some((p) => p.id === who)) who = ps.length ? ps[0].id : '';
+  $('who').hidden = ps.length < 2;
+  $('player').replaceChildren(...ps.map((p) => { const o = document.createElement('option'); o.value = p.id; o.textContent = p.id + ' · level ' + fmt(p.level); return o; }));
+  $('player').value = who;
+  showTown();
+  $('undo').hidden = !s.undo || !!queue.undo;
+  $('undo').textContent = 'Undo ' + (s.undo || '');
+  $('done').textContent = s.inGame ? 'Back to Game' : 'Done';
+  showQueue();
+}
+// Over the game, a value waiting for the restart shows as it will be.
+function showTown() {
+  const p = player(), q = (S.inGame && queue.mods) || {};
+  $('donuts').placeholder = p && p.donuts == null ? 'none yet' : '';
+  for (const k of ['donuts', 'money', 'level', 'xp']) $(k).value = p ? q[k] ?? p[k] ?? '' : '';
+  for (const k of ['donuts', 'money', 'level', 'xp']) $(k).disabled = !p;
+  $('townNote').textContent = p ? '' : 'Play once first: there\'s no town yet.';
+  // Over the game, changes wait for one player: the choice stays until they're made.
+  $('player').disabled = S.inGame && !!queue.player;
+  currencies();
+}
+function choosePlayer() { who = $('player').value; showTown(); }
+// The event on at the next start: the currencies of it the town has (the game makes them when the event starts).
+function currencies() {
+  const box = $('currencies'), p = player(), t = S.today, q = (S.inGame && queue.mods && queue.mods.currency) || {};
+  box.replaceChildren();
+  const e = t && t.event && ((S.calendar && S.calendar.events) || []).find((x) => x.id === t.event.id);
+  if (!p || !e || !(e.currencies || []).length) return;
+  const have = e.currencies.filter((c) => (p.currency || {})[c.type] !== undefined);
+  const head = document.createElement('div'); head.className = 'small';
+  head.textContent = have.length ? e.name + ': event currencies' : e.name + '\'s currencies show here once you\'ve played it.';
+  box.append(head);
+  if (!have.length) return;
+  const grid = document.createElement('div'); grid.className = 'fields';
+  for (const c of have) {
+    const l = document.createElement('span'); l.textContent = c.label;
+    const i = document.createElement('input'); i.type = 'number'; i.min = 0; i.max = 99999; i.step = 1;
+    i.dataset.type = c.type; i.value = q[c.type] ?? p.currency[c.type];
+    grid.append(l, i);
+  }
+  box.append(grid);
+}
+function tab(name) { view = name; modeButtons(); }
+// Automatic's switches: the seasons, and story events.
+function switches() {
+  const box = $('switches'), ev = S.events || {}, off = new Set(ev.seasonsOff || []);
+  box.replaceChildren();
+  const rows = ((S.calendar && S.calendar.seasons) || []).map((x) => [x.key, x.label]).concat([['story', 'Story events']]);
+  for (const [key, label] of rows) {
+    const q = (queue.seasons || {})[key];
+    const on = q !== undefined ? q : key === 'story' ? ev.story !== false : !off.has(key);
+    const l = document.createElement('label');
+    const c = document.createElement('input'); c.type = 'checkbox'; c.checked = on; c.dataset.key = key;
+    c.onchange = () => season(key, c.checked);
+    l.append(c, label);
+    box.append(l);
+  }
+}
+function season(key, on) {
+  if (!S.inGame) return post({do: 'season', name: key, on});
+  queue.seasons = Object.assign(queue.seasons || {}, {[key]: on});
+  showQueue();
+}
+function repeatChanged() {
+  const on = $('repeat').checked;
+  if ((S.events || {}).mode !== 'pinned' && !(queue.event && queue.event.startsWith('pin:'))) return;  // for the next pick
+  if (queue.event && queue.event.startsWith('pin:')) { queue.event = queue.event.replace(/:repeat$/, '') + (on ? ':repeat' : ''); return showQueue(); }
+  if (!S.inGame) return post({do: 'event', choice: on ? 'repeat:on' : 'repeat:off'});
+  queue.repeat = on;
+  showQueue();
+}
+function chooseDate() {
+  const v = $('date').value;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(v)) return result('Choose a day from 1 Jan 2014 to 25 Sep 2024 first.', false);
+  pick('date:' + v);
+}
+function seasons() {
+  const all = (S.calendar && S.calendar.events) || [], box = $('seasons');
+  box.replaceChildren();
+  for (const se of (S.calendar && S.calendar.seasons) || []) {
+    const years = all.filter((e) => e.season === se.key && !e.hidden && e.packaged !== false).sort((a, b) => b.start - a.start);
+    if (!years.length) continue;
+    const row = document.createElement('div'); row.className = 'season';
+    const btn = document.createElement('button');
+    const sel = document.createElement('select');
+    for (const e of years) { const o = document.createElement('option'); o.value = e.id; o.textContent = e.year; sel.appendChild(o); }
+    // The one chosen (or, over the game, waiting for the restart) lights up.
+    const chosen = queue.event ? queue.event.replace(/^pin:/, '').replace(/:repeat$/, '') : S.events && S.events.mode === 'pinned' && S.events.pinned;
+    const on = years.find((e) => e.id === chosen);
+    if (on) sel.value = on.id;
+    btn.textContent = se.label;
+    btn.title = 'Play this season\'s event from the year beside it';
+    btn.classList.toggle('on', !!on);
+    btn.onclick = () => pick(sel.value);
+    row.append(btn, sel); box.appendChild(row);
+  }
+}
+// Typing finds any event: the results take the seasons' place until the box is empty again.
+function findEvents() {
+  const q = $('find').value.trim().toLowerCase(), list = $('found');
+  list.replaceChildren();
+  list.hidden = !q;
+  $('seasons').hidden = !!q;
+  if (!q) return;
+  const all = ((S.calendar && S.calendar.events) || []).filter((e) => (e.name + ' ' + e.year).toLowerCase().includes(q));
+  for (const e of all.slice(0, 40)) {
+    const row = document.createElement('div'); row.className = 'row' + (e.packaged === false ? ' off' : '');
+    const t = document.createElement('span'); t.textContent = e.name + (e.name.endsWith(String(e.year)) ? '' : ' (' + e.year + ')');
+    const z = document.createElement('span'); z.className = 'size'; z.textContent = e.packaged === false ? 'not in this game version' : day(e.start * 1000);
+    row.append(t, z);
+    if (e.packaged !== false) { const go = document.createElement('button'); go.textContent = 'Play'; go.onclick = () => pick(e.id); row.append(go); }
+    list.appendChild(row);
+  }
+  if (!all.length) list.textContent = 'No event by that name.';
+}
+// "auto", "off", "date:YYYY-MM-DD", or an event's id (pinned, repeating if Repeat is ticked).
+function pick(choice) {
+  if (choice !== 'auto' && choice !== 'off' && !choice.startsWith('date:') && !choice.startsWith('pin:'))
+    choice = 'pin:' + choice + ($('repeat').checked ? ':repeat' : '');
+  if (!S.inGame) return post({do: 'event', choice});
+  queue.event = choice;
+  delete queue.repeat;
+  modeButtons();
+  seasons();
+  showQueue();
+}
+const modeOf = (choice) => choice === 'auto' || choice === 'off' ? choice : choice.startsWith('date:') ? 'date' : 'pinned';
+function modeButtons() {
+  const mode = queue.event ? modeOf(queue.event) : (S.events || {}).mode || 'auto';
+  for (const k of ['auto', 'pick', 'date', 'off']) {
+    $('t-' + k).classList.toggle('on', tabOf(mode) === k);
+    $('t-' + k).classList.toggle('view', view === k);
+    $('p-' + k).hidden = view !== k;
+  }
+  $('useAuto').hidden = mode === 'auto';
+  $('useOff').hidden = mode === 'off';
+}
+function setTown() {
+  const p = player();
+  if (!p) return;
+  // Everything in the boxes that isn't as the town has it. Numbers past the limits stop here: over the game they'd be
+  // refused only once it has quit.
+  const m = {}, note = (text) => { $('townNote').textContent = text; };
+  for (const i of ['donuts', 'money', 'level', 'xp'].map($).concat([...document.querySelectorAll('#currencies input')])) {
+    const type = i.dataset.type, v = i.value.trim(), n = Math.round(Number(v));
+    if (v === '' || n === (type ? p.currency[type] : p[i.id])) continue;
+    if (!(n >= Number(i.min) && n <= Number(i.max)))
+      return note((type ? 'An event currency' : {donuts: 'Donuts', money: 'Money', level: 'Level', xp: 'XP'}[i.id]) +
+        (i.id === 'donuts' ? ' go' : ' goes') + ' from ' + fmt(i.min) + ' to ' + fmt(i.max) + '.');
+    if (type) (m.currency = m.currency || {})[type] = n; else m[i.id] = n;
+  }
+  const any = Object.keys(m).length > 0;
+  if (!any && !(S.inGame && queue.mods)) return note('Nothing changed.');
+  note('');
+  if (!S.inGame) return post({do: 'apply', mods: m, player: p.id});
+  if (any) queue.mods = m; else delete queue.mods;
+  if (any || queue.skip) queue.player = p.id; else delete queue.player;
+  showTown(); showQueue();
+}
+function skip(h) {
+  const p = player();
+  if (!p) return result('Play once first: there\'s no town yet.', false);
+  if (!S.inGame) return post({do: 'skip', hours: h, player: p.id});
+  queue.skip = Math.min(720, (queue.skip || 0) + h);
+  queue.player = p.id;
+  showTown(); showQueue();
+}
+function undo() {
+  if (!S.inGame) return post({do: 'undo'});
+  queue.undo = true;
+  $('undo').hidden = true;
+  showQueue();
+}
+const named = {donuts: 'donuts', money: 'money', level: 'level', xp: 'XP'};
+function showQueue() {
+  if (!S.inGame) return;
+  const parts = [];
+  if (queue.event) {
+    const id = queue.event.replace(/^pin:/, '').replace(/:repeat$/, '');
+    parts.push(queue.event === 'auto' ? 'events Automatic' : queue.event === 'off' ? 'events off'
+      : queue.event.startsWith('date:') ? 'the game\'s date ' + longDay(Date.parse(queue.event.slice(5)))
+      : 'event ' + (((S.calendar.events || []).find((e) => e.id === id) || {}).name || id) + (queue.event.endsWith(':repeat') ? ', repeating' : ''));
+  }
+  if (queue.repeat !== undefined) parts.push('repeat ' + (queue.repeat ? 'on' : 'off'));
+  const sw = Object.entries(queue.seasons || {});
+  const label = (k) => k === 'story' ? 'story events' : ((S.calendar.seasons || []).find((x) => x.key === k) || {label: k}).label;
+  if (sw.some(([, on]) => !on)) parts.push('Automatic leaves out ' + sw.filter(([, on]) => !on).map(([k]) => label(k)).join(', '));
+  if (sw.some(([, on]) => on)) parts.push('Automatic chooses ' + sw.filter(([, on]) => on).map(([k]) => label(k)).join(', '));
+  if (queue.mods) parts.push(Object.entries(queue.mods).map(([k, v]) => k === 'currency' ? 'event currencies' : named[k] + ' ' + fmt(v)).join(', '));
+  if (queue.skip) parts.push(queue.skip === FINISH ? 'finish everything' : 'skip ' + queue.skip + ' h');
+  if (queue.undo) parts.unshift('undo ' + S.undo);
+  $('note').className = parts.length ? 'small queued' : 'small';
+  $('note').textContent = parts.length ? 'On restart: ' + parts.join(' · ') : 'Changes apply when the game restarts.';
+  $('done').textContent = parts.length ? 'Apply and Restart' : 'Back to Game';
+  $('done').classList.toggle('long', parts.length > 0);
+}
+function done() {
+  if (S.inGame && (queue.event || queue.mods || queue.skip || queue.undo || queue.repeat !== undefined || queue.seasons)) post({do: 'restart', queue});
+  else post({do: 'close'});
+}
+function result(text, ok) { $('status').textContent = text; $('status').className = 'status' + (ok ? '' : ' problem'); }
 </script>
 )HTML";
 

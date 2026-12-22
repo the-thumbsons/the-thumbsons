@@ -25,6 +25,9 @@
 //   window about                    open the About window as the app menu does, log what it shows, close it
 //   window manage                   choose Manage The Thumbsons in the app menu; the window logs what it shows and
 //                                   closes itself with its Done button
+//   window mods [JSON]              choose Mods… in the app menu; the window logs what it shows, then closes itself,
+//                                   or gathers the changes JSON gives ({"event":ID,"mods":{"donuts":N},"skip":H})
+//                                   and presses Apply and Restart
 //   video FILE [FLAGS]              ask for a video the way the game does (FILE in the game's content folder;
 //                                   FLAGS bit 0 = skippable). The game is told when it ends, as on Android.
 //   dump NAME                       save the next frame as NAME.bmp in the frames folder (logs/frames, or

@@ -1,5 +1,6 @@
 #include "android_info.h"
 #include "../host_paths.h"
+#include "../language.h"
 #include <string>
 
 using namespace FakeJni;
@@ -14,8 +15,8 @@ std::shared_ptr<BGAndroidInfo> BGAndroidInfo::create(int widthPx, int heightPx, 
     i->clientVersion = std::make_shared<JString>("4.69.5");
     i->deviceName = std::make_shared<JString>("Thumbsons Mac");
     i->manufacturerName = std::make_shared<JString>("Apple");
-    i->language = std::make_shared<JString>("en");
-    i->locale = std::make_shared<JString>("en_US");
+    i->language = std::make_shared<JString>(Language::current().language);
+    i->locale = std::make_shared<JString>(Language::current().locale);
     i->writablePath = std::make_shared<JString>(HostPaths::dataDir() + "files");
     i->deviceVersion = std::make_shared<JString>("14");
     i->width = widthPx;

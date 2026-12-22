@@ -38,6 +38,7 @@ case "$out" in taken:*[Pp]ython*process*) [ $rc = 2 ] && ok "a stranger: $out" |
 # 2b. The whole start, on a clone of a set-up data folder: it stops before the game, changes nothing, and leaves the
 # stranger running.
 C="$WORK/clone"; cp -c -R "$SRC" "$C"
+rm -f "$C"/logs/*.log  # the logs came with the copy: only this start's may count
 cfp() { (cd "$C" && find saves data/shared_prefs data/files/nimble -type f -exec stat -f '%z %m %N' {} + 2>/dev/null | sort | shasum -a 256); }
 cbefore="$(cfp)"
 "$HOST" --data-dir "$C" --probe --seconds 20 > "$WORK/start.out" 2>&1; rc=$?

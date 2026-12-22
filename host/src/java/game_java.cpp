@@ -1,5 +1,6 @@
 #include "game_java.h"
 #include "prefs.h"
+#include "../language.h"
 #include "../bionic_extras.h"
 #include "../host_paths.h"
 #include "../apk/arsc.h"
@@ -129,7 +130,7 @@ std::string sha256Hex(const std::string& s) {
     return r;
 }
 
-// ---- dates, en_US style as Android's java.text.DateFormat would produce them ----
+// ---- dates, as Android's java.text.DateFormat would produce them: en_US here, other languages in language.cpp ----
 const char* kMonths[] = {"January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"};
 
 bool parseGmt(const std::string& s, time_t& out) {  // "yyyy-MM-dd-HH:mm:ss"
@@ -156,6 +157,8 @@ std::string formatTimestamp(const JStr& ts, int kind, bool gmt = false) {
     time_t when = time(nullptr);
     if(ts && !parseGmt(str(ts), when))
         return "";
+    if(std::string(Language::current().code) != "en")
+        return Language::date(when, kind == 0 ? Language::Date::DateTime : kind == 1 ? Language::Date::Day : Language::Date::Time, gmt);
     struct tm t;
     if(gmt)
         gmtime_r(&when, &t);
@@ -495,7 +498,13 @@ public:
         p.putString("last_language", str(lang));
         return true;
     }
-    static JStr getLanguage() { return jstr("en"); }
+    // The engine keeps the characters it gets here (GetStringUTFChars) after it lets go of the string. Android gave it
+    // a copy of them; libjnivm gives it the string's own, so the string has to stay. Freed, the engine read garbage and
+    // fell back to English.
+    static JStr getLanguage() {
+        static const JStr kept = jstr(Language::current().language);
+        return kept;
+    }
     // The sound levels the engine reads back at startup (getBooleanPreference / getFloatPreference). Same keys and
     // rules as Android: a level of 0 also switches that sound off.
     static void setAppDefaultLevels(JFloat music, JFloat sfx) {
@@ -521,17 +530,10 @@ public:
     static JStr getIPAddress() { return jstr("192.168.1.2"); }
     static JStr getTelephonyCountryCode() { return jstr("us"); }
     static JStr modifyStringForLocale(JStr op, JStr, JStr s) {
-        std::string v = str(s);
-        if(str(op) == "make_upper") {
-            for(auto& c : v)
-                c = (char)toupper((unsigned char)c);
-            return jstr(v);
-        }
-        if(str(op) == "make_lower") {
-            for(auto& c : v)
-                c = (char)tolower((unsigned char)c);
-            return jstr(v);
-        }
+        if(str(op) == "make_upper")
+            return jstr(Language::upper(str(s)));
+        if(str(op) == "make_lower")
+            return jstr(Language::lower(str(s)));
         return jstr("");
     }
     static JStr getLocalDateTime(JStr, JStr ts) { return jstr(formatTimestamp(ts, 0)); }

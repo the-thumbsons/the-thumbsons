@@ -1,19 +1,49 @@
 diff --git a/src/index.js b/src/index.js
-index c306d4b..e4773ca 100644
+index c306d4b..306129a 100644
 --- a/src/index.js
 +++ b/src/index.js
-@@ -7,8 +7,8 @@ import chalk from "chalk";
+@@ -7,36 +7,46 @@ import chalk from "chalk";
  import { debugWithTime } from "./util/debugUtil.js";
  
  import "dotenv/config";
 -import config from "../config.json" with { type: "json" };
 -const configFilePath = "./config.json";
 +import config, { configPath as configFilePath, keepSavesInDataDirectory, logPath } from "../src/thumbsons-config.js";
-+import { contentRoute, onlyLocalHosts } from "./thumbsons-content.js";
++import { contentRoute, languageRoute, onlyLocalHosts } from "./thumbsons-content.js";
++import { prepareClock } from "./thumbsons-events.js";
  
  import fs from "fs";
  import sqlite3 from "sqlite3";
-@@ -30,13 +30,16 @@ if (!config.adminKey) config.adminKey = randomBytes(32).toString("hex"); // Rand
+ 
+ import { randomBytes } from "crypto";
+ 
+-const db = new sqlite3.Database(
+-  config.dataDirectory + "/users.db",
+-  sqlite3.OPEN_READWRITE | sqlite3.OPEN_CREATE, // Make the database file if it doesn't already exist
+-  (error) => {
+-    if (error) {
+-      console.error("[index.js] Error opening database:", error.message);
+-    }
+-  },
+-);
++const QUERY =
++  "CREATE TABLE IF NOT EXISTS UserData (MayhemId text unique, UserId int unique, UserName text unique, UserEmail text unique, UserCred int, UserAccessToken string unique, UserAccessCode string unique, UserRefreshToken string unique, SessionId string unique, SessionKey string unique, WholeLandToken string, LandSavePath string, CurrencySavePath string);";
++
++// The Thumbsons: the server answers only once the players' database works (see the end of this file).
++const usersDb = config.dataDirectory + "/users.db";
++const databaseReady = new Promise((resolve, reject) => {
++  const db = new sqlite3.Database(
++    usersDb,
++    sqlite3.OPEN_READWRITE | sqlite3.OPEN_CREATE, // Make the database file if it doesn't already exist
++    (openError) => {
++      if (openError) return reject(openError);
++      db.run(QUERY, (error) => db.close(() => (error ? reject(error) : resolve()))); // Make sure database is initialized
++    },
++  );
++});
+ 
+ // Make a key for the admin dashboard if it doesn't already exist
+ if (!config.adminKey) config.adminKey = randomBytes(32).toString("hex"); // Random key that looks similar to a SHA256 hash
  fs.writeFileSync(configFilePath, JSON.stringify(config, null, 2)); // Update the file too, since "config.adminKey = " just changes it in memory
  
  // Reset log
@@ -32,7 +62,31 @@ index c306d4b..e4773ca 100644
  // Disable unnecessary Express features
  app.disable("x-powered-by");
  app.disable("etag");
-@@ -85,10 +88,11 @@ if (config.serveDlcsLocally) {
+@@ -45,23 +55,6 @@ app.disable("etag");
+ app.set("view engine", "pug");
+ app.set("views", "./src/views");
+ 
+-const QUERY =
+-  "CREATE TABLE IF NOT EXISTS UserData (MayhemId text unique, UserId int unique, UserName text unique, UserEmail text unique, UserCred int, UserAccessToken string unique, UserAccessCode string unique, UserRefreshToken string unique, SessionId string unique, SessionKey string unique, WholeLandToken string, LandSavePath string, CurrencySavePath string);";
+-db.run(QUERY, async (error) => {
+-  // Make sure database is initialized
+-  if (error) {
+-    console.error("Could not initialize database: ", error.message);
+-    return;
+-  }
+-});
+-
+-db.close((error) => {
+-  if (error) {
+-    console.error("Error closing database:", error.message);
+-    return;
+-  }
+-});
+-
+ app.use((req, res, next) => {
+   res.on("finish", () => {
+     if (res.statusCode !== 404 || config.verbose) {
+@@ -85,10 +78,13 @@ if (config.serveDlcsLocally) {
    debugWithTime(0, "Serving DLCs from local directory: " + config.localDlcFolder);
  
    if (!fs.existsSync(config.localDlcFolder)) {
@@ -42,11 +96,13 @@ index c306d4b..e4773ca 100644
  
 -  app.use("/dlc", express.static(config.localDlcFolder));
 +  // The Thumbsons: the local folder, plus downloads of missing packages when the player has switched them on
-+  app.use("/dlc", contentRoute(config, debugWithTime));
++  const content = contentRoute(config, debugWithTime);
++  app.use("/dlc", content);
++  app.get("/thumbsons/language/:code", languageRoute(content, debugWithTime));
  } else {
    debugWithTime(1, "DLCs will not be served from a local directory.");
  }
-@@ -97,6 +101,12 @@ app.get("/", (req, res) => {
+@@ -97,6 +93,12 @@ app.get("/", (req, res) => {
    res.send("Hello, World!");
  });
  
@@ -59,7 +115,7 @@ index c306d4b..e4773ca 100644
  app.use((req, res) => {
    res.status(404).send("Do'h! Error 404");
  });
-@@ -106,8 +116,11 @@ app.use((err, req, res, next) => {
+@@ -106,8 +108,26 @@ app.use((err, req, res, next) => {
    res.status(500).send("Do'h! Error 500");
  });
  
@@ -68,40 +124,121 @@ index c306d4b..e4773ca 100644
 -  global.running = true; // For the dashboard
 -  global.lobbyTime = 0; // 0 for current time
 -});
-+// The Thumbsons: listen only once every player's saves point into this data folder (see thumbsons-config.js).
-+keepSavesInDataDirectory(config.dataDirectory, debugWithTime).then(() =>
++// The Thumbsons: listen only once the players' database works, every player's saves point into this data folder (see
++// thumbsons-config.js), and the game's clock is set for today's event (see thumbsons-events.js). Without the database
++// the server stops: the app reads the reason in its log ("Can't start: ", host/src/backend.cpp) and tells the player.
++databaseReady
++  .catch((e) => {
++    console.error(`Can't start: the players' database doesn't open (${e.message}): ${usersDb}`);
++    process.exit(1);
++  })
++  .then(() => keepSavesInDataDirectory(config.dataDirectory, debugWithTime))
++  .then(() =>
++    prepareClock(config, configFilePath, debugWithTime).catch((e) => {
++      debugWithTime(2, "Clock: " + e.message + " (the game gets the real date)");
++    }),
++  )
++  .then(() =>
 +  app.listen(PORT, IP, () => {
++    // The Thumbsons: from here on, a request that fails is logged and the rest go on. By default Node would stop the
++    // server, and the game would lose its saves for the session.
++    process.on("unhandledRejection", (e) => debugWithTime(2, "A request failed: " + (e?.stack ?? e)));
 +    debugWithTime(0, `Listening on port ${PORT}`);
 +    global.running = true; // For the dashboard
-+    global.lobbyTime = 0; // 0 for current time
 +  })
 +);
 diff --git a/src/routes/authRoutes/connect/connect.controller.js b/src/routes/authRoutes/connect/connect.controller.js
-index 3fb9099..1647758 100644
+index 3fb9099..5d851ba 100644
 --- a/src/routes/authRoutes/connect/connect.controller.js
 +++ b/src/routes/authRoutes/connect/connect.controller.js
-@@ -3,7 +3,7 @@ import { Router } from "express";
+@@ -3,7 +3,8 @@ import { Router } from "express";
  import sqlite3 from "sqlite3";
  import { randomBytes } from "crypto";
  
 -import config from "../../../../config.json" with { type: "json" };
 +import config from "../../../../src/thumbsons-config.js";
++import { anonymousPlayer } from "../../../../src/thumbsons-players.js";
  
  import jwt from "jsonwebtoken";
  import generateToken from "./tokenGen.js";
+@@ -64,6 +65,16 @@ router.get("/auth", async (req, res, next) => {
+       const response_type = req.query.response_type.split(" "); // For example "code lnglv_token" or "code"
+ 
+       if (req.query.authenticator_login_type == "mobile_anonymous") {
++        // The Thumbsons: the same player each time, not a new one (see thumbsons-players.js)
++        const known = await anonymousPlayer(db, config.dataDirectory);
++        if (known) {
++          const response = {};
++          if (response_type.includes("code")) response.code = known.UserAccessCode;
++          if (response_type.includes("lnglv_token")) response.lnglv_token = known.UserAccessToken;
++          res.status(200).send(response);
++          return;
++        }
++
+         // Generate new anon account
+         const LAST_USER_QUERY =
+           "SELECT MayhemId, UserId from UserData ORDER BY UserId DESC LIMIT 1;";
+@@ -212,18 +223,23 @@ router.post("/token", async (req, res, next) => {
+           return;
+         }
+ 
+-        const newUID = row
++        // The Thumbsons: back to the player there was before the login, if any (see thumbsons-players.js)
++        const known = await anonymousPlayer(db, config.dataDirectory);
++
++        const newUID = known
++          ? Number(known.UserId)
++          : row
+           ? Number(row.UserId) + 1
+           : config.startingUID + 1; /* If there are no users */
+         const newMID = row
+           ? BigInt(row.MayhemId) + 1n
+           : BigInt(config.startingMID) + 1n; /* If there are no users */
+ 
+-        const newAccessToken = generateToken("AT", newUID.toString());
++        const newAccessToken = known ? known.UserAccessToken : generateToken("AT", newUID.toString());
+         const newAccessCode = generateToken("AC", newUID.toString());
+ 
+         const NEW_USER_QUERY = `INSERT INTO UserData (UserId, MayhemId, UserAccessToken, UserAccessCode) VALUES (?, ?, ?, ?)`;
+-        await db.run(NEW_USER_QUERY, [newUID, newMID.toString(), newAccessToken, newAccessCode]);
++        if (!known) await db.run(NEW_USER_QUERY, [newUID, newMID.toString(), newAccessToken, newAccessCode]);
+ 
+         res.status(200).send({
+             access_token: newAccessToken,
 diff --git a/src/routes/dashboardRoutes/api/api.controller.js b/src/routes/dashboardRoutes/api/api.controller.js
-index ddc47cb..f79e1e8 100644
+index ddc47cb..95ec6c0 100644
 --- a/src/routes/dashboardRoutes/api/api.controller.js
 +++ b/src/routes/dashboardRoutes/api/api.controller.js
-@@ -7,7 +7,7 @@ import sqlite3 from "sqlite3";
+@@ -7,7 +7,8 @@ import sqlite3 from "sqlite3";
  import protobuf from "protobufjs";
  import fs from "fs";
  
 -import config from "../../../../config.json" with { type: "json" };
 +import config from "../../../../src/thumbsons-config.js";
++import { setGameNow } from "../../../thumbsons-clock.js";
  
  const db = new sqlite3.Database(
    config.dataDirectory + "/users.db",
+@@ -76,7 +77,9 @@ router.post("/event/set", async (req, res, next) => {
+   try {
+     const key = req.cookies.adminKey;
+     if (key && key === config.adminKey) {
+-      const { timestamp } = req.body;
++      // The Thumbsons: the event list's times are in seconds. The game's clock starts there and keeps running.
++      const timestamp = Number(req.body.timestamp) || 0;
++      setGameNow(timestamp > 0 && timestamp < 1e11 ? timestamp * 1000 : timestamp);
+       global.lobbyTime = timestamp;
+ 
+       res.status(200).send("Changed Event");
+@@ -93,7 +96,7 @@ router.get("/event/get", async (req, res, next) => {
+     const key = req.cookies.adminKey;
+     if (key && key === config.adminKey) {
+       res.json({
+-        lobbyTime: global.lobbyTime,
++        lobbyTime: global.lobbyTime ?? 0,
+       });
+     } else {
+       res.status(401).send("Invalid or Empty Key");
 diff --git a/src/routes/dashboardRoutes/dashboard.controller.js b/src/routes/dashboardRoutes/dashboard.controller.js
 index 66da131..5fd34a4 100644
 --- a/src/routes/dashboardRoutes/dashboard.controller.js
@@ -142,21 +279,32 @@ index ff27ac7..8a18bc2 100644
  const router = Router();
  
 diff --git a/src/routes/mhRoutes/games/games.controller.js b/src/routes/mhRoutes/games/games.controller.js
-index 8e21a43..cef4e66 100644
+index 8e21a43..7c39be8 100644
 --- a/src/routes/mhRoutes/games/games.controller.js
 +++ b/src/routes/mhRoutes/games/games.controller.js
-@@ -6,7 +6,9 @@ import fs from "fs";
+@@ -6,7 +6,11 @@ import fs from "fs";
  import sqlite3 from "sqlite3";
  import { v4 as uuidv4 } from "uuid";
  
 -import config from "../../../../config.json" with { type: "json" };
 +import config from "../../../../src/thumbsons-config.js";
-+import { adoptImportedTown } from "../../../../src/thumbsons-town.js";
++import { adoptStrandedTown } from "../../../../src/thumbsons-players.js";
++import { adoptImportedCurrency, adoptImportedTown } from "../../../../src/thumbsons-town.js";
 +import { debugWithTime } from "../../../util/debugUtil.js";
++import { gameNow } from "../../../thumbsons-clock.js";
  
  const db = new sqlite3.Database(
    config.dataDirectory + "/users.db",
-@@ -152,7 +154,7 @@ router.post(
+@@ -25,7 +29,7 @@ router.get("/lobby/time", async (req, res, next) => {
+   try {
+     const xmlResponse = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+ 		<Time>
+-			<epochMilliseconds>${global.lobbyTime == 0 ? Math.floor(new Date().getTime()) : global.lobbyTime}</epochMilliseconds>
++			<epochMilliseconds>${gameNow()}</epochMilliseconds>
+ 		</Time>
+ 		`; // Send the epoch(unix timestamp) time in XML
+ 
+@@ -152,7 +156,7 @@ router.post(
  
              let message = WholeLandTokenResponse.create({
                token: newWholeLandToken,
@@ -165,7 +313,7 @@ index 8e21a43..cef4e66 100644
              });
              res.type("application/x-protobuf"); // Make sure the client knows it's protobuf
              res.send(WholeLandTokenResponse.encode(message).finish());
-@@ -226,7 +228,7 @@ router.get(
+@@ -226,7 +230,7 @@ router.get(
  
          let message = WholeLandTokenResponse.create({
            token: userData.WholeLandToken,
@@ -174,7 +322,7 @@ index 8e21a43..cef4e66 100644
          });
          res.type("application/x-protobuf"); // Make sure the client knows it's protobuf
          res.send(WholeLandTokenResponse.encode(message).finish());
-@@ -311,7 +313,7 @@ router.post(
+@@ -311,7 +315,7 @@ router.post(
              "Data.DeleteTokenResponse",
            );
  
@@ -183,7 +331,7 @@ index 8e21a43..cef4e66 100644
            res.type("application/x-protobuf"); // Make sure the client knows it's protobuf
            res.send(DeleteTokenResponse.encode(message).finish());
            return;
-@@ -335,7 +337,7 @@ router.post(
+@@ -335,7 +339,7 @@ router.post(
              "Data.DeleteTokenResponse",
            );
  
@@ -192,19 +340,82 @@ index 8e21a43..cef4e66 100644
            res.type("application/x-protobuf"); // Make sure the client knows it's protobuf
            res.send(DeleteTokenResponse.encode(message).finish());
          });
-@@ -404,7 +406,11 @@ router.get(
+@@ -404,7 +408,14 @@ router.get(
            return;
          }
  
 -        const savePath = userData.LandSavePath;
 +        let savePath = userData.LandSavePath;
 +        // The Thumbsons: a player with no town yet gets the town imported for them, if one is waiting
-+        // (see thumbsons-town.js).
++        // (see thumbsons-town.js), or the one they left under another account (see thumbsons-players.js).
 +        if (!savePath || !fs.existsSync(savePath) || fs.statSync(savePath).size == 0)
-+          savePath = (await adoptImportedTown(config.dataDirectory, landId, db, debugWithTime)) || savePath;
++          savePath =
++            (await adoptImportedTown(config.dataDirectory, landId, db, debugWithTime)) ||
++            (await adoptStrandedTown(config.dataDirectory, landId, db, debugWithTime)) ||
++            savePath;
          if (
            !savePath ||
            savePath == "" ||
+@@ -746,12 +757,15 @@ router.get(
+           });
+         }
+ 
++        // The Thumbsons: the donuts imported with a town, for a player who has none yet (see thumbsons-town.js).
++        await adoptImportedCurrency(config.dataDirectory, landId, savePath, debugWithTime);
+         if (!fs.existsSync(savePath) || fs.statSync(savePath).size == 0) {
++          fs.mkdirSync(config.dataDirectory + "/" + landId, { recursive: true }); // asked before the town was saved
+           let message = CurrencyData.create({
+             id: landId,
+             vcTotalPurchased: 0,
+-            vcTotalAwarded: config.initialDonutAmount,
+-            vcBalance: config.initialDonutAmount,
++            vcTotalAwarded: config.startingDonuts,
++            vcBalance: config.startingDonuts,
+             createdAt: 1715911362,
+             updatedAt: Date.now(),
+           });
+@@ -781,6 +795,12 @@ router.post(
+         	FROM UserData
+         	WHERE MayhemId = ?`;
+ 
++    // The Thumbsons: it was missing here, so a player with no donuts file on record yet stopped the server.
++    const UPDATE_QUERY = `
++		UPDATE UserData
++		SET CurrencySavePath = ?
++		WHERE MayhemId = ?`;
++
+     const landId = req.params.landId;
+     const wholeLandToken = req.headers["land-update-token"];
+ 
+@@ -861,7 +881,10 @@ router.post(
+           });
+         }
+ 
++        // The Thumbsons: the donuts imported with a town, for a player who has none yet (see thumbsons-town.js).
++        await adoptImportedCurrency(config.dataDirectory, landId, savePath, debugWithTime);
+         if (!fs.existsSync(savePath) || fs.statSync(savePath).size == 0) {
++          fs.mkdirSync(config.dataDirectory + "/" + landId, { recursive: true }); // asked before the town was saved
+           let message = CurrencyData.create({
+             id: landId,
+             vcTotalPurchased: 0,
+@@ -875,7 +898,7 @@ router.post(
+ 
+         const decodedMessage = ExtraLandMessage.decode(req.body);
+ 
+-        const currencyFile = fs.readFileSync(userData.CurrencySavePath);
++        const currencyFile = fs.readFileSync(savePath); // The Thumbsons: also when it was only just chosen, above
+         const decodedCurrencyData = CurrencyData.decode(currencyFile);
+ 
+         let donutDelta = 0;
+@@ -902,7 +925,7 @@ router.post(
+         });
+ 
+         fs.writeFileSync(
+-          userData.CurrencySavePath,
++          savePath,
+           CurrencyData.encode(newContent).finish(),
+         );
+ 
 diff --git a/src/routes/mhRoutes/users/users.controller.js b/src/routes/mhRoutes/users/users.controller.js
 index 528518d..44e6454 100644
 --- a/src/routes/mhRoutes/users/users.controller.js
@@ -231,12 +442,3355 @@ index 33a93ef..ed330eb 100644
  
  const db = new sqlite3.Database(
    config.dataDirectory + "/users.db",
+diff --git a/src/thumbsons-calendar.json b/src/thumbsons-calendar.json
+new file mode 100644
+index 0000000..6b27f11
+--- /dev/null
++++ b/src/thumbsons-calendar.json
+@@ -0,0 +1,3299 @@
++{
++ "about": "Made by tools/events/make_calendar.mjs from events.json. Times are seconds since 1970 (UTC). season 'story' = not a holiday.",
++ "seasons": [
++  {
++   "key": "newyear",
++   "label": "New Year"
++  },
++  {
++   "key": "valentines",
++   "label": "Valentine's"
++  },
++  {
++   "key": "spring",
++   "label": "Spring"
++  },
++  {
++   "key": "pride",
++   "label": "Pride"
++  },
++  {
++   "key": "summer",
++   "label": "Summer"
++  },
++  {
++   "key": "halloween",
++   "label": "Halloween"
++  },
++  {
++   "key": "thanksgiving",
++   "label": "Thanksgiving"
++  },
++  {
++   "key": "christmas",
++   "label": "Christmas"
++  }
++ ],
++ "events": [
++  {
++   "id": "terwilligers",
++   "name": "Terwilligers",
++   "season": "story",
++   "year": 2014,
++   "start": 1388563200,
++   "end": 1401091200,
++   "currencies": [
++    {
++     "type": 490,
++     "label": "Event item 1"
++    },
++    {
++     "type": 491,
++     "label": "Event item 2"
++    },
++    {
++     "type": 492,
++     "label": "Event item 3"
++    },
++    {
++     "type": 493,
++     "label": "Event item 4"
++    },
++    {
++     "type": 494,
++     "label": "Event item 5"
++    },
++    {
++     "type": 495,
++     "label": "Event item 6"
++    },
++    {
++     "type": 496,
++     "label": "Event item 7"
++    },
++    {
++     "type": 497,
++     "label": "Event item 8"
++    },
++    {
++     "type": 498,
++     "label": "Prize track currency"
++    }
++   ]
++  },
++  {
++   "id": "kidsareallfight",
++   "name": "Kids Are All Fight",
++   "season": "story",
++   "year": 2014,
++   "start": 1398556800,
++   "end": 1398668400
++  },
++  {
++   "id": "marthaquimby",
++   "name": "Early Access",
++   "season": "story",
++   "year": 2014,
++   "start": 1402473600,
++   "end": 1403683200
++  },
++  {
++   "id": "endofschooltwentyfifteen",
++   "name": "End Of School Twenty Fifteen",
++   "season": "story",
++   "year": 2014,
++   "start": 1402556400,
++   "end": 1402837200,
++   "packaged": false
++  },
++  {
++   "id": "declandesmond",
++   "name": "Promo",
++   "season": "story",
++   "year": 2014,
++   "start": 1406098800,
++   "end": 1407308400,
++   "packaged": false
++  },
++  {
++   "id": "icecreammanhomer",
++   "name": "ICM Homer",
++   "season": "story",
++   "year": 2014,
++   "start": 1406617200,
++   "end": 1407826800
++  },
++  {
++   "id": "daredevilbart",
++   "name": "Truckasaurus Sale End Date",
++   "season": "story",
++   "year": 2014,
++   "start": 1407826800,
++   "end": 1409900400
++  },
++  {
++   "id": "muscularmarge",
++   "name": "Muscular Marge",
++   "season": "story",
++   "year": 2014,
++   "start": 1409641200,
++   "end": 1410850800,
++   "packaged": false
++  },
++  {
++   "id": "everymansdream",
++   "name": "Every Mans Dream",
++   "season": "story",
++   "year": 2014,
++   "start": 1411974000,
++   "end": 1413183600
++  },
++  {
++   "id": "oktoberfest2015",
++   "name": "Promo",
++   "season": "story",
++   "year": 2014,
++   "start": 1412064000,
++   "end": 1412582460,
++   "packaged": false
++  },
++  {
++   "id": "thoh2015",
++   "name": "Halloween 2014",
++   "season": "halloween",
++   "year": 2014,
++   "start": 1413187200,
++   "end": 1416902400,
++   "currencies": [
++    {
++     "type": 122000,
++     "label": "Event item 1"
++    },
++    {
++     "type": 122001,
++     "label": "Event item 2"
++    },
++    {
++     "type": 122002,
++     "label": "Event item 3"
++    },
++    {
++     "type": 122003,
++     "label": "Event item 4"
++    },
++    {
++     "type": 122004,
++     "label": "Event item 5"
++    },
++    {
++     "type": 122005,
++     "label": "Act 1 currency"
++    },
++    {
++     "type": 122006,
++     "label": "Act 2 currency"
++    },
++    {
++     "type": 122007,
++     "label": "Act 3 currency"
++    }
++   ]
++  },
++  {
++   "id": "halloween2015",
++   "name": "Halloween 2014",
++   "season": "halloween",
++   "year": 2014,
++   "start": 1415084400,
++   "end": 1416294000,
++   "hidden": true,
++   "packaged": false
++  },
++  {
++   "id": "halloweenofhorror",
++   "name": "Halloween 2014",
++   "season": "halloween",
++   "year": 2014,
++   "start": 1416384000,
++   "end": 1417593600,
++   "hidden": true
++  },
++  {
++   "id": "thanksgiving2015",
++   "name": "Thanksgiving 2014",
++   "season": "thanksgiving",
++   "year": 2014,
++   "start": 1416729600,
++   "end": 1417417200,
++   "currencies": [
++    {
++     "type": 134000,
++     "label": "Event item 1"
++    }
++   ]
++  },
++  {
++   "id": "blackfriday2015",
++   "name": "BF 2015",
++   "season": "story",
++   "year": 2014,
++   "start": 1417334400,
++   "end": 1417507200
++  },
++  {
++   "id": "springfieldheights",
++   "name": "Springfield Heights Week One",
++   "season": "story",
++   "year": 2014,
++   "start": 1417680000,
++   "end": 1418889600,
++   "currencies": [
++    {
++     "type": 105000,
++     "label": "Event item 1"
++    },
++    {
++     "type": 105001,
++     "label": "Event item 2"
++    },
++    {
++     "type": 105002,
++     "label": "Event item 3"
++    },
++    {
++     "type": 105003,
++     "label": "Event item 4"
++    },
++    {
++     "type": 105004,
++     "label": "Event item 5"
++    },
++    {
++     "type": 105005,
++     "label": "Event item 6"
++    },
++    {
++     "type": 105006,
++     "label": "Event item 7"
++    },
++    {
++     "type": 105007,
++     "label": "Event item 8"
++    }
++   ]
++  },
++  {
++   "id": "xmas2015",
++   "name": "Christmas 2014",
++   "season": "christmas",
++   "year": 2014,
++   "start": 1417932000,
++   "end": 1421654400,
++   "currencies": [
++    {
++     "type": 127000,
++     "label": "Event item 1"
++    },
++    {
++     "type": 127001,
++     "label": "Event item 2"
++    },
++    {
++     "type": 127002,
++     "label": "Prize track currency"
++    },
++    {
++     "type": 127010,
++     "label": "Event item 3"
++    },
++    {
++     "type": 127011,
++     "label": "Event item 4"
++    },
++    {
++     "type": 127020,
++     "label": "Event item 5"
++    },
++    {
++     "type": 127030,
++     "label": "Event item 6"
++    },
++    {
++     "type": 127003,
++     "label": "Event item 7"
++    },
++    {
++     "type": 127041,
++     "label": "Event item 8"
++    }
++   ]
++  },
++  {
++   "id": "margeian",
++   "name": "Margeian",
++   "season": "story",
++   "year": 2015,
++   "start": 1423033200,
++   "end": 1426492800
++  },
++  {
++   "id": "valentines2016",
++   "name": "Valentine's 2015",
++   "season": "valentines",
++   "year": 2015,
++   "start": 1423900800,
++   "end": 1424160000,
++   "currencies": [
++    {
++     "type": 149000,
++     "label": "Event item 1"
++    }
++   ]
++  },
++  {
++   "id": "steaster",
++   "name": "Spring 2015",
++   "season": "spring",
++   "year": 2015,
++   "start": 1426579200,
++   "end": 1427616000,
++   "packaged": false
++  },
++  {
++   "id": "superheroes",
++   "name": "Beach House Start Date",
++   "season": "story",
++   "year": 2015,
++   "start": 1427184000,
++   "end": 1428393600,
++   "currencies": [
++    {
++     "type": 360,
++     "label": "Event item 1"
++    },
++    {
++     "type": 361,
++     "label": "Event item 2"
++    },
++    {
++     "type": 362,
++     "label": "Event item 3"
++    },
++    {
++     "type": 363,
++     "label": "Event item 4"
++    },
++    {
++     "type": 364,
++     "label": "Event item 5"
++    },
++    {
++     "type": 365,
++     "label": "Event item 6"
++    },
++    {
++     "type": 367,
++     "label": "Event item 7"
++    },
++    {
++     "type": 368,
++     "label": "Event item 8"
++    },
++    {
++     "type": 369,
++     "label": "Event item 9"
++    },
++    {
++     "type": 370,
++     "label": "Event item 10"
++    },
++    {
++     "type": 380,
++     "label": "Prize track currency"
++    },
++    {
++     "type": 400,
++     "label": "Event item 11"
++    }
++   ]
++  },
++  {
++   "id": "wildwest",
++   "name": "Wild West",
++   "season": "story",
++   "year": 2015,
++   "start": 1429430400,
++   "end": 1433030340,
++   "currencies": [
++    {
++     "type": 145000,
++     "label": "Act 1 currency"
++    },
++    {
++     "type": 145001,
++     "label": "Act 2 currency"
++    },
++    {
++     "type": 145002,
++     "label": "Act 3 currency"
++    },
++    {
++     "type": 145003,
++     "label": "Event item 1"
++    },
++    {
++     "type": 145004,
++     "label": "Event item 2"
++    },
++    {
++     "type": 145005,
++     "label": "Event item 3"
++    },
++    {
++     "type": 145006,
++     "label": "Event item 4"
++    },
++    {
++     "type": 145007,
++     "label": "Event item 5"
++    }
++   ]
++  },
++  {
++   "id": "wildwestpromo",
++   "name": "Wild West Promo",
++   "season": "story",
++   "year": 2015,
++   "start": 1430726400,
++   "end": 1431936000,
++   "hidden": true
++  },
++  {
++   "id": "whackingdaypromo",
++   "name": "Whacking Day Promo",
++   "season": "story",
++   "year": 2015,
++   "start": 1431154800,
++   "end": 1431414000,
++   "hidden": true
++  },
++  {
++   "id": "mathletesfeat",
++   "name": "Mathletes Feat",
++   "season": "story",
++   "year": 2015,
++   "start": 1431907200,
++   "end": 1432022400
++  },
++  {
++   "id": "lunchladydora",
++   "name": "Early Access",
++   "season": "story",
++   "year": 2015,
++   "start": 1432018800,
++   "end": 1433228400
++  },
++  {
++   "id": "june2015",
++   "name": "June 2015",
++   "season": "story",
++   "year": 2015,
++   "start": 1432368000,
++   "end": 1433664000,
++   "currencies": [
++    {
++     "type": 108000,
++     "label": "Event item 1"
++    },
++    {
++     "type": 108001,
++     "label": "Event item 2"
++    },
++    {
++     "type": 108002,
++     "label": "Event item 3"
++    },
++    {
++     "type": 108003,
++     "label": "Prize track currency"
++    },
++    {
++     "type": 108004,
++     "label": "Event item 4"
++    },
++    {
++     "type": 108005,
++     "label": "Event item 5"
++    },
++    {
++     "type": 108006,
++     "label": "Event item 6"
++    },
++    {
++     "type": 108007,
++     "label": "Event item 7"
++    },
++    {
++     "type": 108008,
++     "label": "Event item 8"
++    },
++    {
++     "type": 108009,
++     "label": "Event item 9"
++    },
++    {
++     "type": 108010,
++     "label": "Event item 10"
++    },
++    {
++     "type": 108011,
++     "label": "Event item 11"
++    }
++   ]
++  },
++  {
++   "id": "terwilligerstakedown",
++   "name": "Terwilligers Takedown",
++   "season": "story",
++   "year": 2015,
++   "start": 1432627200,
++   "end": 1433836800,
++   "hidden": true
++  },
++  {
++   "id": "homerschiliad",
++   "name": "Donut Day",
++   "season": "story",
++   "year": 2015,
++   "start": 1433318400,
++   "end": 1433577600,
++   "currencies": [
++    {
++     "type": 161000,
++     "label": "Event item 1"
++    }
++   ]
++  },
++  {
++   "id": "prideweektwentyfifteen",
++   "name": "Pride 2015",
++   "season": "pride",
++   "year": 2015,
++   "start": 1433919600,
++   "end": 1435129200,
++   "packaged": false
++  },
++  {
++   "id": "superheroes2",
++   "name": "Store",
++   "season": "story",
++   "year": 2015,
++   "start": 1434265200,
++   "end": 1437894000,
++   "currencies": [
++    {
++     "type": 153000,
++     "label": "Event item 1"
++    },
++    {
++     "type": 153001,
++     "label": "Event item 2"
++    },
++    {
++     "type": 153002,
++     "label": "Event item 3"
++    },
++    {
++     "type": 153003,
++     "label": "Prize track currency"
++    },
++    {
++     "type": 153010,
++     "label": "Event item 4"
++    },
++    {
++     "type": 153011,
++     "label": "Event item 5"
++    },
++    {
++     "type": 153012,
++     "label": "Event item 6"
++    },
++    {
++     "type": 153020,
++     "label": "Event item 7"
++    },
++    {
++     "type": 153021,
++     "label": "Event item 8"
++    },
++    {
++     "type": 153030,
++     "label": "Event item 9"
++    },
++    {
++     "type": 153040,
++     "label": "Event item 10"
++    }
++   ]
++  },
++  {
++   "id": "julyfourthtwentyfifteen",
++   "name": "Summer 2015",
++   "season": "summer",
++   "year": 2015,
++   "start": 1435651200,
++   "end": 1436428800,
++   "packaged": false
++  },
++  {
++   "id": "ruthpowers",
++   "name": "Ruth Powers",
++   "season": "story",
++   "year": 2015,
++   "start": 1435820400,
++   "end": 1437030000
++  },
++  {
++   "id": "oldjewishman",
++   "name": "Rosh Hashanah",
++   "season": "story",
++   "year": 2015,
++   "start": 1442131200,
++   "end": 1442476800
++  },
++  {
++   "id": "tmdg",
++   "name": "Tis The Season 2015",
++   "season": "story",
++   "year": 2015,
++   "start": 1443168000,
++   "end": 1448870400,
++   "packaged": false,
++   "currencies": [
++    {
++     "type": 166000,
++     "label": "Event item 1"
++    }
++   ]
++  },
++  {
++   "id": "frankiesquealer",
++   "name": "Frankie Squealer",
++   "season": "story",
++   "year": 2015,
++   "start": 1443682800,
++   "end": 1444892400
++  },
++  {
++   "id": "thoh2015_tiein",
++   "name": "THOH 2015",
++   "season": "story",
++   "year": 2015,
++   "start": 1445414400,
++   "end": 1445846400,
++   "hidden": true
++  },
++  {
++   "id": "ginavendetti",
++   "name": "Gina Vendetti",
++   "season": "story",
++   "year": 2015,
++   "start": 1448438400,
++   "end": 1449648000,
++   "packaged": false
++  },
++  {
++   "id": "xmas2016",
++   "name": "Christmas 2015",
++   "season": "christmas",
++   "year": 2015,
++   "start": 1449302400,
++   "end": 1451462400,
++   "currencies": [
++    {
++     "type": 167000,
++     "label": "Act 1 currency"
++    },
++    {
++     "type": 167001,
++     "label": "Act 2 currency"
++    },
++    {
++     "type": 167002,
++     "label": "Prize track currency"
++    },
++    {
++     "type": 167003,
++     "label": "Event item 1"
++    },
++    {
++     "type": 167004,
++     "label": "Event item 2"
++    },
++    {
++     "type": 167005,
++     "label": "Event item 3"
++    },
++    {
++     "type": 167006,
++     "label": "Event item 4"
++    },
++    {
++     "type": 167007,
++     "label": "Event item 5"
++    },
++    {
++     "type": 167008,
++     "label": "Event item 6"
++    },
++    {
++     "type": 167012,
++     "label": "Crafting XP"
++    },
++    {
++     "type": 167009,
++     "label": "Event item 7"
++    }
++   ]
++  },
++  {
++   "id": "tailgate",
++   "name": "Tailgate",
++   "season": "story",
++   "year": 2016,
++   "start": 1451635200,
++   "end": 1455004800
++  },
++  {
++   "id": "muchapuaboutsomething",
++   "name": "Much Apu About Something",
++   "season": "story",
++   "year": 2016,
++   "start": 1453276800,
++   "end": 1454486400
++  },
++  {
++   "id": "casino",
++   "name": "Casino",
++   "season": "story",
++   "year": 2016,
++   "start": 1456214400,
++   "end": 1459324800,
++   "currencies": [
++    {
++     "type": 138000,
++     "label": "Tokens"
++    },
++    {
++     "type": 138001,
++     "label": "Act 1 currency"
++    },
++    {
++     "type": 138002,
++     "label": "Act 2 currency"
++    },
++    {
++     "type": 138003,
++     "label": "Act 3 currency"
++    },
++    {
++     "type": 138004,
++     "label": "Prize track currency"
++    },
++    {
++     "type": 138005,
++     "label": "Event item 1"
++    },
++    {
++     "type": 138006,
++     "label": "Event item 2"
++    },
++    {
++     "type": 138007,
++     "label": "Event item 3"
++    },
++    {
++     "type": 138008,
++     "label": "Event item 4"
++    },
++    {
++     "type": 138009,
++     "label": "Event item 5"
++    },
++    {
++     "type": 138013,
++     "label": "Event item 6"
++    },
++    {
++     "type": 138014,
++     "label": "Event item 7"
++    }
++   ]
++  },
++  {
++   "id": "springcleaning",
++   "name": "Spring 2016",
++   "season": "spring",
++   "year": 2016,
++   "start": 1460534400,
++   "end": 1461052800
++  },
++  {
++   "id": "raphael",
++   "name": "Duff Statue Of Liberty",
++   "season": "story",
++   "year": 2016,
++   "start": 1464764400,
++   "end": 1465974000,
++   "packaged": false
++  },
++  {
++   "id": "july4th2016",
++   "name": "Summer 2016",
++   "season": "summer",
++   "year": 2016,
++   "start": 1467183600,
++   "end": 1467702000,
++   "packaged": false
++  },
++  {
++   "id": "scifi",
++   "name": "Sci Fi",
++   "season": "story",
++   "year": 2016,
++   "start": 1471330800,
++   "end": 1474441200,
++   "currencies": [
++    {
++     "type": 159000,
++     "label": "Act 1 currency"
++    },
++    {
++     "type": 159001,
++     "label": "Act 2 currency"
++    },
++    {
++     "type": 159002,
++     "label": "Act 3 currency"
++    },
++    {
++     "type": 159003,
++     "label": "Prize track currency"
++    },
++    {
++     "type": 159004,
++     "label": "Crafting currency"
++    },
++    {
++     "type": 159005,
++     "label": "Crafting currency 2"
++    },
++    {
++     "type": 159006,
++     "label": "Event item 1"
++    },
++    {
++     "type": 159007,
++     "label": "Event item 2"
++    }
++   ]
++  },
++  {
++   "id": "springfieldgames",
++   "name": "Springfield Games",
++   "season": "story",
++   "year": 2016,
++   "start": 1471330800,
++   "end": 1472540400,
++   "currencies": [
++    {
++     "type": 162000,
++     "label": "Event item 1"
++    },
++    {
++     "type": 162001,
++     "label": "Event item 2"
++    },
++    {
++     "type": 162002,
++     "label": "Event item 3"
++    }
++   ]
++  },
++  {
++   "id": "seasonpremiere2016",
++   "name": "Season Premiere 2016",
++   "season": "story",
++   "year": 2016,
++   "start": 1475218800,
++   "end": 1475564400,
++   "currencies": [
++    {
++     "type": 165000,
++     "label": "Event item 1"
++    }
++   ]
++  },
++  {
++   "id": "thoh2016",
++   "name": "Halloween 2016",
++   "season": "halloween",
++   "year": 2016,
++   "start": 1475568000,
++   "end": 1479196800,
++   "currencies": [
++    {
++     "type": 163000,
++     "label": "Act 1 currency"
++    },
++    {
++     "type": 163001,
++     "label": "Act 2 currency"
++    },
++    {
++     "type": 163002,
++     "label": "Act 3 currency"
++    },
++    {
++     "type": 163003,
++     "label": "Prize track currency"
++    },
++    {
++     "type": 163004,
++     "label": "Event item 1"
++    },
++    {
++     "type": 163005,
++     "label": "Event item 2"
++    },
++    {
++     "type": 163006,
++     "label": "Event item 3"
++    }
++   ]
++  },
++  {
++   "id": "havanawildweekend",
++   "name": "Havana Wild Weekend",
++   "season": "story",
++   "year": 2016,
++   "start": 1478678400,
++   "end": 1479196800
++  },
++  {
++   "id": "bf2016",
++   "name": "BF 2016",
++   "season": "story",
++   "year": 2016,
++   "start": 1480060800,
++   "end": 1480316400,
++   "packaged": false
++  },
++  {
++   "id": "firsttimemtx",
++   "name": "First Time MTX",
++   "season": "story",
++   "year": 2016,
++   "start": 1482134400,
++   "end": 1487491200,
++   "hidden": true,
++   "packaged": false
++  },
++  {
++   "id": "homertheheretic",
++   "name": "Homer The Heretic",
++   "season": "story",
++   "year": 2017,
++   "start": 1483430400,
++   "end": 1484726400,
++   "currencies": [
++    {
++     "type": 170000,
++     "label": "Event item 1"
++    }
++   ]
++  },
++  {
++   "id": "thegreatphatsby",
++   "name": "The Great Phatsby Teaser",
++   "season": "story",
++   "year": 2017,
++   "start": 1484121600,
++   "end": 1484467200
++  },
++  {
++   "id": "lunarnewyear",
++   "name": "LNY",
++   "season": "story",
++   "year": 2017,
++   "start": 1485590400,
++   "end": 1485849600
++  },
++  {
++   "id": "aroundtheworld",
++   "name": "At W",
++   "season": "story",
++   "year": 2017,
++   "start": 1485849600,
++   "end": 1488895200,
++   "currencies": [
++    {
++     "type": 169000,
++     "label": "Event item 1"
++    },
++    {
++     "type": 169001,
++     "label": "Act 1 currency"
++    },
++    {
++     "type": 169002,
++     "label": "Act 2 currency"
++    },
++    {
++     "type": 169003,
++     "label": "Act 3 currency"
++    },
++    {
++     "type": 169004,
++     "label": "Prize track currency"
++    },
++    {
++     "type": 169005,
++     "label": "Event item 2"
++    },
++    {
++     "type": 169006,
++     "label": "Crafting XP"
++    },
++    {
++     "type": 169007,
++     "label": "Event item 3"
++    }
++   ]
++  },
++  {
++   "id": "22for30",
++   "name": "Twenty Two For Thirty",
++   "season": "story",
++   "year": 2017,
++   "start": 1488960000,
++   "end": 1489377540,
++   "hidden": true
++  },
++  {
++   "id": "rommelwood",
++   "name": "St Pattys 2017",
++   "season": "story",
++   "year": 2017,
++   "start": 1489564800,
++   "end": 1490083200,
++   "currencies": [
++    {
++     "type": 176000,
++     "label": "Event item 1"
++    }
++   ]
++  },
++  {
++   "id": "pinpals",
++   "name": "Pin Pals",
++   "season": "story",
++   "year": 2017,
++   "start": 1494403200,
++   "end": 1495526400,
++   "currencies": [
++    {
++     "type": 180000,
++     "label": "Event item 1"
++    }
++   ]
++  },
++  {
++   "id": "timetravellingtoaster",
++   "name": "TTT",
++   "season": "story",
++   "year": 2017,
++   "start": 1494403200,
++   "end": 1496736000,
++   "currencies": [
++    {
++     "type": 177000,
++     "label": "Event item 1"
++    },
++    {
++     "type": 177001,
++     "label": "Event item 2"
++    },
++    {
++     "type": 177002,
++     "label": "Event item 3"
++    },
++    {
++     "type": 177003,
++     "label": "Event item 4"
++    },
++    {
++     "type": 177004,
++     "label": "Event item 5"
++    },
++    {
++     "type": 177005,
++     "label": "Event item 6"
++    },
++    {
++     "type": 177006,
++     "label": "Act 1 currency"
++    },
++    {
++     "type": 177007,
++     "label": "Act 2 currency"
++    },
++    {
++     "type": 177008,
++     "label": "Act 3 currency"
++    },
++    {
++     "type": 177009,
++     "label": "Event item 7"
++    },
++    {
++     "type": 177010,
++     "label": "Prize track currency"
++    },
++    {
++     "type": 177011,
++     "label": "Crafting XP"
++    }
++   ]
++  },
++  {
++   "id": "forgottenanniversary",
++   "name": "Forgotten Anniversary",
++   "season": "story",
++   "year": 2017,
++   "start": 1496044800,
++   "end": 1496131200
++  },
++  {
++   "id": "pride2017",
++   "name": "Pride 2017",
++   "season": "pride",
++   "year": 2017,
++   "start": 1499241600,
++   "end": 1500364800,
++   "currencies": [
++    {
++     "type": 185000,
++     "label": "Event item 1"
++    }
++   ]
++  },
++  {
++   "id": "superheroesreturn",
++   "name": "Superheroes Return",
++   "season": "story",
++   "year": 2017,
++   "start": 1500451200,
++   "end": 1501401600
++  },
++  {
++   "id": "stuntcannon",
++   "name": "Stunt Cannon Teaser",
++   "season": "story",
++   "year": 2017,
++   "start": 1501056000,
++   "end": 1501488000
++  },
++  {
++   "id": "music",
++   "name": "Music",
++   "season": "story",
++   "year": 2017,
++   "start": 1501574400,
++   "end": 1505808000,
++   "currencies": [
++    {
++     "type": 178000,
++     "label": "Act 1 currency"
++    },
++    {
++     "type": 178001,
++     "label": "Act 2 currency"
++    },
++    {
++     "type": 178002,
++     "label": "Act 3 currency"
++    },
++    {
++     "type": 178004,
++     "label": "Event item 1"
++    },
++    {
++     "type": 178005,
++     "label": "Crafting XP"
++    },
++    {
++     "type": 178006,
++     "label": "Event item 2"
++    },
++    {
++     "type": 178007,
++     "label": "Event item 3"
++    }
++   ]
++  },
++  {
++   "id": "countyfair",
++   "name": "County Fair",
++   "season": "story",
++   "year": 2017,
++   "start": 1505289600,
++   "end": 1505721600
++  },
++  {
++   "id": "theserfsons",
++   "name": "The Serfsons",
++   "season": "story",
++   "year": 2017,
++   "start": 1506499200,
++   "end": 1506931200
++  },
++  {
++   "id": "monorailpromo",
++   "name": "Monorail Promo",
++   "season": "story",
++   "year": 2017,
++   "start": 1506585600,
++   "end": 1506931200,
++   "hidden": true
++  },
++  {
++   "id": "thoh2017",
++   "name": "Halloween 2017",
++   "season": "halloween",
++   "year": 2017,
++   "start": 1507017600,
++   "end": 1511251200,
++   "currencies": [
++    {
++     "type": 184000,
++     "label": "Act 1 currency"
++    },
++    {
++     "type": 184001,
++     "label": "Act 2 currency"
++    },
++    {
++     "type": 184002,
++     "label": "Act 3 currency"
++    },
++    {
++     "type": 184004,
++     "label": "Crafting currency"
++    },
++    {
++     "type": 184005,
++     "label": "Crafting XP"
++    }
++   ]
++  },
++  {
++   "id": "aft",
++   "name": "AFT",
++   "season": "story",
++   "year": 2017,
++   "start": 1510732800,
++   "end": 1511769600,
++   "currencies": [
++    {
++     "type": 187000,
++     "label": "Event item 1"
++    }
++   ]
++  },
++  {
++   "id": "bfcm2017",
++   "name": "Black Friday 2017",
++   "season": "story",
++   "year": 2017,
++   "start": 1511424000,
++   "end": 1511856000,
++   "currencies": [
++    {
++     "type": 195000,
++     "label": "Event item 1"
++    }
++   ]
++  },
++  {
++   "id": "xmaspromo2017",
++   "name": "XMAS Promo 2017",
++   "season": "story",
++   "year": 2017,
++   "start": 1511852400,
++   "end": 1512457200,
++   "hidden": true
++  },
++  {
++   "id": "xmas2017",
++   "name": "Christmas 2017",
++   "season": "christmas",
++   "year": 2017,
++   "start": 1512457200,
++   "end": 1514905200,
++   "currencies": [
++    {
++     "type": 188000,
++     "label": "Act 1 currency"
++    },
++    {
++     "type": 188001,
++     "label": "Act 2 currency"
++    },
++    {
++     "type": 188003,
++     "label": "Crafting currency"
++    },
++    {
++     "type": 188004,
++     "label": "Crafting XP"
++    },
++    {
++     "type": 188005,
++     "label": "Event item 1"
++    }
++   ]
++  },
++  {
++   "id": "nyme2018",
++   "name": "New Year 2018",
++   "season": "newyear",
++   "year": 2018,
++   "start": 1514966400,
++   "end": 1516176000,
++   "packaged": false,
++   "currencies": [
++    {
++     "type": 193500,
++     "label": "Event item 1"
++    }
++   ]
++  },
++  {
++   "id": "xmastiein2017",
++   "name": "XMAS Tie In 2017",
++   "season": "story",
++   "year": 2018,
++   "start": 1514966400,
++   "end": 1516089600,
++   "hidden": true
++  },
++  {
++   "id": "economy",
++   "name": "Classic Mini Events",
++   "season": "story",
++   "year": 2018,
++   "start": 1516176000,
++   "end": 1516608000,
++   "hidden": true,
++   "packaged": false
++  },
++  {
++   "id": "homergeddonteaser",
++   "name": "Homergeddon Teaser",
++   "season": "story",
++   "year": 2018,
++   "start": 1516176000,
++   "end": 1516694400,
++   "hidden": true
++  },
++  {
++   "id": "homergeddon",
++   "name": "Homergeddon",
++   "season": "story",
++   "year": 2018,
++   "start": 1516694400,
++   "end": 1518681600,
++   "currencies": [
++    {
++     "type": 194000,
++     "label": "Act 1 currency"
++    },
++    {
++     "type": 194001,
++     "label": "Act 2 currency"
++    },
++    {
++     "type": 194002,
++     "label": "Act 3 currency"
++    },
++    {
++     "type": 194004,
++     "label": "Crafting currency"
++    },
++    {
++     "type": 194005,
++     "label": "Crafting XP"
++    },
++    {
++     "type": 194006,
++     "label": "Event item 1"
++    }
++   ]
++  },
++  {
++   "id": "homervsthe18th",
++   "name": "Homer Vs The 18th",
++   "season": "story",
++   "year": 2018,
++   "start": 1520431200,
++   "end": 1521360000,
++   "currencies": [
++    {
++     "type": 198000,
++     "label": "Event currency"
++    }
++   ]
++  },
++  {
++   "id": "springfieldjobsteaser",
++   "name": "Springfield Jobs Teaser",
++   "season": "story",
++   "year": 2018,
++   "start": 1521014400,
++   "end": 1521532800,
++   "hidden": true
++  },
++  {
++   "id": "marchtiein2018",
++   "name": "March Tie In 2018",
++   "season": "story",
++   "year": 2018,
++   "start": 1521122400,
++   "end": 1521468000,
++   "hidden": true
++  },
++  {
++   "id": "springfieldjobs",
++   "name": "Springfield Jobs",
++   "season": "story",
++   "year": 2018,
++   "start": 1521640800,
++   "end": 1525874400,
++   "currencies": [
++    {
++     "type": 197000,
++     "label": "Act 1 currency"
++    },
++    {
++     "type": 197001,
++     "label": "Act 2 currency"
++    },
++    {
++     "type": 197002,
++     "label": "Act 3 currency"
++    },
++    {
++     "type": 197004,
++     "label": "Crafting currency"
++    },
++    {
++     "type": 197005,
++     "label": "Crafting XP"
++    },
++    {
++     "type": 197006,
++     "label": "Event item 1"
++    }
++   ]
++  },
++  {
++   "id": "whoshotmrburns",
++   "name": "Who Shot Mr Burns",
++   "season": "story",
++   "year": 2018,
++   "start": 1525874400,
++   "end": 1527084000,
++   "currencies": [
++    {
++     "type": 202000,
++     "label": "Event currency"
++    }
++   ]
++  },
++  {
++   "id": "may2018teaser",
++   "name": "May 2018Teaser",
++   "season": "story",
++   "year": 2018,
++   "start": 1527084000,
++   "end": 1527688800,
++   "hidden": true
++  },
++  {
++   "id": "themepark2018",
++   "name": "Theme Park 2018",
++   "season": "story",
++   "year": 2018,
++   "start": 1527688800,
++   "end": 1528293600,
++   "currencies": [
++    {
++     "type": 200000,
++     "label": "Act 1 currency"
++    },
++    {
++     "type": 200001,
++     "label": "Act 2 currency"
++    },
++    {
++     "type": 200002,
++     "label": "Act 3 currency"
++    },
++    {
++     "type": 200004,
++     "label": "Crafting currency"
++    },
++    {
++     "type": 200005,
++     "label": "Crafting XP"
++    }
++   ]
++  },
++  {
++   "id": "poochie",
++   "name": "Poochie",
++   "season": "story",
++   "year": 2018,
++   "start": 1531317600,
++   "end": 1532527200,
++   "currencies": [
++    {
++     "type": 205000,
++     "label": "Event currency"
++    }
++   ]
++  },
++  {
++   "id": "moesarkteaser",
++   "name": "Moes Ark Teaser",
++   "season": "story",
++   "year": 2018,
++   "start": 1532527200,
++   "end": 1533132000,
++   "hidden": true
++  },
++  {
++   "id": "moesark",
++   "name": "Moes Ark",
++   "season": "story",
++   "year": 2018,
++   "start": 1533132000,
++   "end": 1536760800,
++   "currencies": [
++    {
++     "type": 204000,
++     "label": "Act 1 currency"
++    },
++    {
++     "type": 204001,
++     "label": "Act 2 currency"
++    },
++    {
++     "type": 204002,
++     "label": "Act 3 currency"
++    },
++    {
++     "type": 204003,
++     "label": "Event item 1"
++    },
++    {
++     "type": 204005,
++     "label": "Crafting currency"
++    }
++   ]
++  },
++  {
++   "id": "superpowers",
++   "name": "Super Powers",
++   "season": "story",
++   "year": 2018,
++   "start": 1536760800,
++   "end": 1537970400,
++   "currencies": [
++    {
++     "type": 206000,
++     "label": "Event currency"
++    }
++   ]
++  },
++  {
++   "id": "thoh2018teaser",
++   "name": "Halloween 2018",
++   "season": "halloween",
++   "year": 2018,
++   "start": 1537970400,
++   "end": 1538575200,
++   "hidden": true
++  },
++  {
++   "id": "thoh2018",
++   "name": "Halloween 2018",
++   "season": "halloween",
++   "year": 2018,
++   "start": 1538575200,
++   "end": 1542204000,
++   "currencies": [
++    {
++     "type": 207000,
++     "label": "Act 1 currency"
++    },
++    {
++     "type": 207001,
++     "label": "Act 2 currency"
++    },
++    {
++     "type": 207002,
++     "label": "Act 3 currency"
++    },
++    {
++     "type": 207004,
++     "label": "Crafting currency"
++    },
++    {
++     "type": 207005,
++     "label": "Event item 1"
++    },
++    {
++     "type": 207010,
++     "label": "Crafting XP"
++    },
++    {
++     "type": 207011,
++     "label": "Crafting currency 2"
++    }
++   ]
++  },
++  {
++   "id": "thoh2018tiein",
++   "name": "THOH 2018Tie In",
++   "season": "story",
++   "year": 2018,
++   "start": 1539784800,
++   "end": 1540216800,
++   "hidden": true,
++   "packaged": false
++  },
++  {
++   "id": "thanksgiving2018",
++   "name": "Thanksgiving 2018",
++   "season": "thanksgiving",
++   "year": 2018,
++   "start": 1542204000,
++   "end": 1543413600,
++   "currencies": [
++    {
++     "type": 211000,
++     "label": "Event currency"
++    },
++    {
++     "type": 211001,
++     "label": "Event currency 2"
++    }
++   ]
++  },
++  {
++   "id": "xmas2018teaser",
++   "name": "XMAS 2018Teaser",
++   "season": "story",
++   "year": 2018,
++   "start": 1543413600,
++   "end": 1544018400,
++   "hidden": true
++  },
++  {
++   "id": "xmas2018",
++   "name": "Christmas 2018",
++   "season": "christmas",
++   "year": 2018,
++   "start": 1544022000,
++   "end": 1546441200,
++   "currencies": [
++    {
++     "type": 213000,
++     "label": "Act 1 currency"
++    },
++    {
++     "type": 213001,
++     "label": "Act 2 currency"
++    },
++    {
++     "type": 213002,
++     "label": "Act 3 currency"
++    },
++    {
++     "type": 213003,
++     "label": "Act 4 currency"
++    }
++   ]
++  },
++  {
++   "id": "newyears2019",
++   "name": "New Year 2019",
++   "season": "newyear",
++   "year": 2019,
++   "start": 1547046000,
++   "end": 1548169200,
++   "currencies": [
++    {
++     "type": 214000,
++     "label": "Event currency"
++    }
++   ]
++  },
++  {
++   "id": "valentines2019",
++   "name": "Valentine's 2019",
++   "season": "valentines",
++   "year": 2019,
++   "start": 1548255600,
++   "end": 1550588400,
++   "currencies": [
++    {
++     "type": 215000,
++     "label": "Act 1 currency"
++    },
++    {
++     "type": 215001,
++     "label": "Act 2 currency"
++    },
++    {
++     "type": 215002,
++     "label": "Act 3 currency"
++    },
++    {
++     "type": 215003,
++     "label": "Act 4 currency"
++    }
++   ]
++  },
++  {
++   "id": "stateofdespair",
++   "name": "State Of Despair",
++   "season": "story",
++   "year": 2019,
++   "start": 1551276000,
++   "end": 1552399200,
++   "currencies": [
++    {
++     "type": 216000,
++     "label": "Event currency"
++    }
++   ]
++  },
++  {
++   "id": "classlessreunion",
++   "name": "Classless Reunion",
++   "season": "story",
++   "year": 2019,
++   "start": 1552485600,
++   "end": 1553608800,
++   "currencies": [
++    {
++     "type": 217000,
++     "label": "Event currency"
++    }
++   ]
++  },
++  {
++   "id": "margeatthebat",
++   "name": "Marge At The Bat",
++   "season": "story",
++   "year": 2019,
++   "start": 1554904800,
++   "end": 1556114400
++  },
++  {
++   "id": "realmomsofspringfield",
++   "name": "Real Moms Of Springfield",
++   "season": "story",
++   "year": 2019,
++   "start": 1557928800,
++   "end": 1559138400,
++   "packaged": false,
++   "currencies": [
++    {
++     "type": 219000,
++     "label": "Event currency"
++    }
++   ]
++  },
++  {
++   "id": "gameofgames",
++   "name": "Game Of Games",
++   "season": "story",
++   "year": 2019,
++   "start": 1560348000,
++   "end": 1562767200,
++   "currencies": [
++    {
++     "type": 220000,
++     "label": "Act 1 currency"
++    },
++    {
++     "type": 220001,
++     "label": "Act 2 currency"
++    },
++    {
++     "type": 220002,
++     "label": "Act 3 currency"
++    },
++    {
++     "type": 220003,
++     "label": "Act 4 currency"
++    }
++   ]
++  },
++  {
++   "id": "flandersfamilyreunion",
++   "name": "Flanders Family Reunion",
++   "season": "story",
++   "year": 2019,
++   "start": 1563372000,
++   "end": 1564581600,
++   "currencies": [
++    {
++     "type": 221000,
++     "label": "Event currency"
++    }
++   ]
++  },
++  {
++   "id": "simpsonsbabies",
++   "name": "Simpsons Babies",
++   "season": "story",
++   "year": 2019,
++   "start": 1565186400,
++   "end": 1567605600,
++   "currencies": [
++    {
++     "type": 222000,
++     "label": "Act 1 currency"
++    },
++    {
++     "type": 222001,
++     "label": "Act 2 currency"
++    },
++    {
++     "type": 222002,
++     "label": "Act 3 currency"
++    },
++    {
++     "type": 222003,
++     "label": "Act 4 currency"
++    }
++   ]
++  },
++  {
++   "id": "krustyslastgasponline",
++   "name": "Krustys Last Gasp Online",
++   "season": "story",
++   "year": 2019,
++   "start": 1568210400,
++   "end": 1569420000,
++   "currencies": [
++    {
++     "type": 223000,
++     "label": "Event currency"
++    }
++   ]
++  },
++  {
++   "id": "cthulhusrevenge",
++   "name": "Cthulhus Revenge",
++   "season": "story",
++   "year": 2019,
++   "start": 1569420000,
++   "end": 1570629600,
++   "currencies": [
++    {
++     "type": 224000,
++     "label": "Event currency"
++    }
++   ]
++  },
++  {
++   "id": "thohxxx",
++   "name": "Halloween 2019",
++   "season": "halloween",
++   "year": 2019,
++   "start": 1571839200,
++   "end": 1574258400,
++   "currencies": [
++    {
++     "type": 225000,
++     "label": "Act 1 currency"
++    },
++    {
++     "type": 225001,
++     "label": "Act 2 currency"
++    },
++    {
++     "type": 225002,
++     "label": "Act 3 currency"
++    },
++    {
++     "type": 225003,
++     "label": "Act 4 currency"
++    }
++   ]
++  },
++  {
++   "id": "allamericanauction",
++   "name": "All American Auction",
++   "season": "story",
++   "year": 2019,
++   "start": 1574258400,
++   "end": 1575468000,
++   "currencies": [
++    {
++     "type": 226000,
++     "label": "Event currency"
++    },
++    {
++     "type": 226001,
++     "label": "Event currency 2"
++    }
++   ]
++  },
++  {
++   "id": "abesintoyland",
++   "name": "Christmas 2019",
++   "season": "christmas",
++   "year": 2019,
++   "start": 1576076400,
++   "end": 1578495600,
++   "packaged": false,
++   "currencies": [
++    {
++     "type": 227000,
++     "label": "Act 1 currency"
++    },
++    {
++     "type": 227001,
++     "label": "Act 2 currency"
++    },
++    {
++     "type": 227002,
++     "label": "Act 3 currency"
++    },
++    {
++     "type": 227003,
++     "label": "Act 4 currency"
++    },
++    {
++     "type": 227004,
++     "label": "Tokens"
++    }
++   ]
++  },
++  {
++   "id": "holidaysoffuturepast",
++   "name": "Christmas 2020",
++   "season": "christmas",
++   "year": 2020,
++   "start": 1579100400,
++   "end": 1580310000,
++   "hidden": true,
++   "packaged": false,
++   "currencies": [
++    {
++     "type": 228000,
++     "label": "Event currency"
++    }
++   ]
++  },
++  {
++   "id": "blackhistory",
++   "name": "Black History",
++   "season": "story",
++   "year": 2020,
++   "start": 1580914800,
++   "end": 1584025200,
++   "packaged": false,
++   "currencies": [
++    {
++     "type": 229000,
++     "label": "Act 1 currency"
++    },
++    {
++     "type": 229001,
++     "label": "Act 2 currency"
++    },
++    {
++     "type": 229002,
++     "label": "Act 3 currency"
++    },
++    {
++     "type": 229003,
++     "label": "Act 4 currency"
++    },
++    {
++     "type": 229004,
++     "label": "Tokens"
++    }
++   ]
++  },
++  {
++   "id": "nobucksgiven",
++   "name": "No Bucks Given",
++   "season": "story",
++   "year": 2020,
++   "start": 1584543600,
++   "end": 1585753200,
++   "currencies": [
++    {
++     "type": 230000,
++     "label": "Event currency"
++    }
++   ]
++  },
++  {
++   "id": "simpsonswrestling",
++   "name": "Simpsons Wrestling",
++   "season": "story",
++   "year": 2020,
++   "start": 1586354400,
++   "end": 1589378400,
++   "currencies": [
++    {
++     "type": 231000,
++     "label": "Act 1 currency"
++    },
++    {
++     "type": 231001,
++     "label": "Act 2 currency"
++    },
++    {
++     "type": 231002,
++     "label": "Act 3 currency"
++    },
++    {
++     "type": 231003,
++     "label": "Act 4 currency"
++    },
++    {
++     "type": 231004,
++     "label": "Tokens"
++    }
++   ]
++  },
++  {
++   "id": "pride2020",
++   "name": "Pride 2020",
++   "season": "pride",
++   "year": 2020,
++   "start": 1589986800,
++   "end": 1591196400,
++   "currencies": [
++    {
++     "type": 232000,
++     "label": "Event currency"
++    }
++   ]
++  },
++  {
++   "id": "gameofgamesthesequel",
++   "name": "Game Of Games The Sequel",
++   "season": "story",
++   "year": 2020,
++   "start": 1591801200,
++   "end": 1594911600,
++   "packaged": false,
++   "currencies": [
++    {
++     "type": 233000,
++     "label": "Act 1 currency"
++    },
++    {
++     "type": 233001,
++     "label": "Act 2 currency"
++    },
++    {
++     "type": 233002,
++     "label": "Act 3 currency"
++    },
++    {
++     "type": 233003,
++     "label": "Act 4 currency"
++    },
++    {
++     "type": 233004,
++     "label": "Tokens"
++    }
++   ]
++  },
++  {
++   "id": "summergames2020",
++   "name": "Summer 2020",
++   "season": "summer",
++   "year": 2020,
++   "start": 1595430000,
++   "end": 1596639600,
++   "currencies": [
++    {
++     "type": 234000,
++     "label": "Event currency"
++    }
++   ]
++  },
++  {
++   "id": "vanhoutens",
++   "name": "Van Houtens",
++   "season": "story",
++   "year": 2020,
++   "start": 1597244400,
++   "end": 1600268400,
++   "currencies": [
++    {
++     "type": 235000,
++     "label": "Act 1 currency"
++    },
++    {
++     "type": 235001,
++     "label": "Act 2 currency"
++    },
++    {
++     "type": 235002,
++     "label": "Act 3 currency"
++    },
++    {
++     "type": 235003,
++     "label": "Act 4 currency"
++    },
++    {
++     "type": 235004,
++     "label": "Tokens"
++    }
++   ]
++  },
++  {
++   "id": "allthisjazz",
++   "name": "All This Jazz",
++   "season": "story",
++   "year": 2020,
++   "start": 1600873200,
++   "end": 1602082800,
++   "currencies": [
++    {
++     "type": 236000,
++     "label": "Event currency"
++    }
++   ]
++  },
++  {
++   "id": "thohxxxi",
++   "name": "Halloween 2020",
++   "season": "halloween",
++   "year": 2020,
++   "start": 1602687600,
++   "end": 1605708000,
++   "currencies": [
++    {
++     "type": 237000,
++     "label": "Act 1 currency"
++    },
++    {
++     "type": 237001,
++     "label": "Act 2 currency"
++    },
++    {
++     "type": 237002,
++     "label": "Act 3 currency"
++    },
++    {
++     "type": 237003,
++     "label": "Act 4 currency"
++    },
++    {
++     "type": 237498,
++     "label": "Tokens"
++    }
++   ]
++  },
++  {
++   "id": "blargsgiving",
++   "name": "Thanksgiving 2020",
++   "season": "thanksgiving",
++   "year": 2020,
++   "start": 1605708060,
++   "end": 1606917600,
++   "currencies": [
++    {
++     "type": 238000,
++     "label": "Event currency"
++    },
++    {
++     "type": 238001,
++     "label": "Event currency 2"
++    }
++   ]
++  },
++  {
++   "id": "xmas2020",
++   "name": "Christmas 2020",
++   "season": "christmas",
++   "year": 2020,
++   "start": 1607522400,
++   "end": 1610546400,
++   "currencies": [
++    {
++     "type": 239000,
++     "label": "Act 1 currency"
++    },
++    {
++     "type": 239001,
++     "label": "Act 2 currency"
++    },
++    {
++     "type": 239002,
++     "label": "Act 3 currency"
++    },
++    {
++     "type": 239003,
++     "label": "Act 4 currency"
++    },
++    {
++     "type": 239004,
++     "label": "Mystery box tokens"
++    },
++    {
++     "type": 239005,
++     "label": "Event item 1"
++    }
++   ]
++  },
++  {
++   "id": "newyears2021",
++   "name": "New Year 2021",
++   "season": "newyear",
++   "year": 2021,
++   "start": 1611151200,
++   "end": 1612360800,
++   "currencies": [
++    {
++     "type": 240000,
++     "label": "Event currency"
++    }
++   ]
++  },
++  {
++   "id": "loveandwar",
++   "name": "Valentine's 2021",
++   "season": "valentines",
++   "year": 2021,
++   "start": 1612360860,
++   "end": 1615384800,
++   "currencies": [
++    {
++     "type": 241000,
++     "label": "Act 1 currency"
++    },
++    {
++     "type": 241001,
++     "label": "Act 2 currency"
++    },
++    {
++     "type": 241002,
++     "label": "Act 3 currency"
++    },
++    {
++     "type": 241003,
++     "label": "Act 4 currency"
++    },
++    {
++     "type": 241004,
++     "label": "Tokens"
++    }
++   ]
++  },
++  {
++   "id": "springfieldchoppers",
++   "name": "Springfield Choppers",
++   "season": "story",
++   "year": 2021,
++   "start": 1615993200,
++   "end": 1617202800,
++   "currencies": [
++    {
++     "type": 242000,
++     "label": "Event currency"
++    }
++   ]
++  },
++  {
++   "id": "riseoftherobots",
++   "name": "Rise Of The Robots",
++   "season": "story",
++   "year": 2021,
++   "start": 1617807660,
++   "end": 1620831660,
++   "currencies": [
++    {
++     "type": 243000,
++     "label": "Act 1 currency"
++    },
++    {
++     "type": 243001,
++     "label": "Act 2 currency"
++    },
++    {
++     "type": 243002,
++     "label": "Act 3 currency"
++    },
++    {
++     "type": 243003,
++     "label": "Act 4 currency"
++    },
++    {
++     "type": 243004,
++     "label": "Tokens"
++    }
++   ]
++  },
++  {
++   "id": "foodiefight",
++   "name": "Foodie Fight",
++   "season": "story",
++   "year": 2021,
++   "start": 1621436460,
++   "end": 1623250800,
++   "currencies": [
++    {
++     "type": 244000,
++     "label": "Event currency"
++    }
++   ]
++  },
++  {
++   "id": "springfieldenlightened",
++   "name": "Springfield Enlightened",
++   "season": "story",
++   "year": 2021,
++   "start": 1623250860,
++   "end": 1626274800,
++   "currencies": [
++    {
++     "type": 245000,
++     "label": "Act 1 currency"
++    },
++    {
++     "type": 245001,
++     "label": "Act 2 currency"
++    },
++    {
++     "type": 245002,
++     "label": "Act 3 currency"
++    },
++    {
++     "type": 245003,
++     "label": "Act 4 currency"
++    },
++    {
++     "type": 245004,
++     "label": "Mystery box tokens"
++    }
++   ]
++  },
++  {
++   "id": "taverntrouble",
++   "name": "Tavern Trouble",
++   "season": "story",
++   "year": 2021,
++   "start": 1626274860,
++   "end": 1627484400,
++   "currencies": [
++    {
++     "type": 246000,
++     "label": "Event currency"
++    }
++   ]
++  },
++  {
++   "id": "intothesimpsonsverse",
++   "name": "Into The Simpsonsverse",
++   "season": "story",
++   "year": 2021,
++   "start": 1628089260,
++   "end": 1631113200,
++   "currencies": [
++    {
++     "type": 247000,
++     "label": "Act 1 currency"
++    },
++    {
++     "type": 247001,
++     "label": "Act 2 currency"
++    },
++    {
++     "type": 247002,
++     "label": "Act 3 currency"
++    },
++    {
++     "type": 247003,
++     "label": "Act 4 currency"
++    },
++    {
++     "type": 247004,
++     "label": "Tokens"
++    }
++   ]
++  },
++  {
++   "id": "breakoutbounty",
++   "name": "Breakout Bounty",
++   "season": "story",
++   "year": 2021,
++   "start": 1631718060,
++   "end": 1632927600,
++   "currencies": [
++    {
++     "type": 248000,
++     "label": "Event currency"
++    }
++   ]
++  },
++  {
++   "id": "thohxxxii",
++   "name": "Halloween 2021",
++   "season": "halloween",
++   "year": 2021,
++   "start": 1633532460,
++   "end": 1636556400,
++   "currencies": [
++    {
++     "type": 249000,
++     "label": "Act 1 currency"
++    },
++    {
++     "type": 249001,
++     "label": "Act 2 currency"
++    },
++    {
++     "type": 249002,
++     "label": "Act 3 currency"
++    },
++    {
++     "type": 249003,
++     "label": "Act 4 currency"
++    },
++    {
++     "type": 249004,
++     "label": "Tokens"
++    }
++   ]
++  },
++  {
++   "id": "northwardbound",
++   "name": "Northward Bound",
++   "season": "story",
++   "year": 2021,
++   "start": 1637157660,
++   "end": 1638367260,
++   "currencies": [
++    {
++     "type": 250000,
++     "label": "Event currency"
++    },
++    {
++     "type": 250001,
++     "label": "Event currency 2"
++    },
++    {
++     "type": 250002,
++     "label": "Event item 1"
++    },
++    {
++     "type": 250003,
++     "label": "Event item 2"
++    },
++    {
++     "type": 250004,
++     "label": "Event item 3"
++    },
++    {
++     "type": 250005,
++     "label": "Event item 4"
++    }
++   ]
++  },
++  {
++   "id": "xmas2021",
++   "name": "Christmas 2021",
++   "season": "christmas",
++   "year": 2021,
++   "start": 1638972060,
++   "end": 1641996000,
++   "currencies": [
++    {
++     "type": 251000,
++     "label": "Act 1 currency"
++    },
++    {
++     "type": 251001,
++     "label": "Act 2 currency"
++    },
++    {
++     "type": 251002,
++     "label": "Act 3 currency"
++    },
++    {
++     "type": 251003,
++     "label": "Act 4 currency"
++    },
++    {
++     "type": 251004,
++     "label": "Mystery box tokens"
++    },
++    {
++     "type": 251005,
++     "label": "Event item 1"
++    }
++   ]
++  },
++  {
++   "id": "newyears2022",
++   "name": "New Year 2022",
++   "season": "newyear",
++   "year": 2022,
++   "start": 1642600860,
++   "end": 1643810400,
++   "currencies": [
++    {
++     "type": 252000,
++     "label": "Event currency"
++    }
++   ]
++  },
++  {
++   "id": "cirqueduspringfield",
++   "name": "Cirque Du Springfield",
++   "season": "story",
++   "year": 2022,
++   "start": 1644415260,
++   "end": 1647442800,
++   "currencies": [
++    {
++     "type": 253000,
++     "label": "Act 1 currency"
++    },
++    {
++     "type": 253001,
++     "label": "Act 2 currency"
++    },
++    {
++     "type": 253002,
++     "label": "Act 3 currency"
++    },
++    {
++     "type": 253003,
++     "label": "Act 4 currency"
++    },
++    {
++     "type": 253004,
++     "label": "Tokens"
++    }
++   ]
++  },
++  {
++   "id": "hotdiggitydoh",
++   "name": "Hot Diggity Doh",
++   "season": "story",
++   "year": 2022,
++   "start": 1648047660,
++   "end": 1649257200,
++   "currencies": [
++    {
++     "type": 254000,
++     "label": "Event currency"
++    },
++    {
++     "type": 254001,
++     "label": "Event item 1"
++    }
++   ]
++  },
++  {
++   "id": "hellonwheels",
++   "name": "Hell On Wheels",
++   "season": "story",
++   "year": 2022,
++   "start": 1649862060,
++   "end": 1652886000,
++   "currencies": [
++    {
++     "type": 255000,
++     "label": "Act 1 currency"
++    },
++    {
++     "type": 255001,
++     "label": "Act 2 currency"
++    },
++    {
++     "type": 255002,
++     "label": "Act 3 currency"
++    },
++    {
++     "type": 255003,
++     "label": "Act 4 currency"
++    },
++    {
++     "type": 255004,
++     "label": "Tokens"
++    }
++   ]
++  },
++  {
++   "id": "whentheboughbreaks",
++   "name": "When The Bough Breaks",
++   "season": "story",
++   "year": 2022,
++   "start": 1653490860,
++   "end": 1654700400,
++   "currencies": [
++    {
++     "type": 256000,
++     "label": "Event currency"
++    }
++   ]
++  },
++  {
++   "id": "dogdays",
++   "name": "Dog Days",
++   "season": "story",
++   "year": 2022,
++   "start": 1655305260,
++   "end": 1658329200,
++   "currencies": [
++    {
++     "type": 257000,
++     "label": "Act 1 currency"
++    },
++    {
++     "type": 257001,
++     "label": "Act 2 currency"
++    },
++    {
++     "type": 257002,
++     "label": "Act 3 currency"
++    },
++    {
++     "type": 257003,
++     "label": "Act 4 currency"
++    },
++    {
++     "type": 257004,
++     "label": "Mystery box tokens"
++    }
++   ]
++  },
++  {
++   "id": "splashandburn",
++   "name": "Splash And Burn",
++   "season": "story",
++   "year": 2022,
++   "start": 1658934060,
++   "end": 1660143600,
++   "currencies": [
++    {
++     "type": 258000,
++     "label": "Event currency"
++    }
++   ]
++  },
++  {
++   "id": "showbizshowdown",
++   "name": "Showbiz Showdown",
++   "season": "story",
++   "year": 2022,
++   "start": 1660143660,
++   "end": 1663167600,
++   "currencies": [
++    {
++     "type": 259000,
++     "label": "Act 1 currency"
++    },
++    {
++     "type": 259001,
++     "label": "Act 2 currency"
++    },
++    {
++     "type": 259002,
++     "label": "Act 3 currency"
++    },
++    {
++     "type": 259003,
++     "label": "Act 4 currency"
++    },
++    {
++     "type": 259004,
++     "label": "Tokens"
++    }
++   ]
++  },
++  {
++   "id": "tragicmagic",
++   "name": "Tragic Magic",
++   "season": "story",
++   "year": 2022,
++   "start": 1663772460,
++   "end": 1664982000,
++   "currencies": [
++    {
++     "type": 260000,
++     "label": "Event currency"
++    }
++   ]
++  },
++  {
++   "id": "thohxxxiii",
++   "name": "Halloween 2022",
++   "season": "halloween",
++   "year": 2022,
++   "start": 1665583260,
++   "end": 1668607200,
++   "currencies": [
++    {
++     "type": 261000,
++     "label": "Act 1 currency"
++    },
++    {
++     "type": 261001,
++     "label": "Act 2 currency"
++    },
++    {
++     "type": 261002,
++     "label": "Act 3 currency"
++    },
++    {
++     "type": 261003,
++     "label": "Act 4 currency"
++    },
++    {
++     "type": 261004,
++     "label": "Mystery box tokens"
++    }
++   ]
++  },
++  {
++   "id": "theatomsmasher",
++   "name": "The Atom Smasher",
++   "season": "story",
++   "year": 2022,
++   "start": 1668607260,
++   "end": 1669816860,
++   "currencies": [
++    {
++     "type": 262000,
++     "label": "Event currency"
++    },
++    {
++     "type": 262002,
++     "label": "Event currency 2"
++    }
++   ]
++  },
++  {
++   "id": "xmas2022",
++   "name": "Christmas 2022",
++   "season": "christmas",
++   "year": 2022,
++   "start": 1670421660,
++   "end": 1673445600,
++   "currencies": [
++    {
++     "type": 263000,
++     "label": "Act 1 currency"
++    },
++    {
++     "type": 263001,
++     "label": "Act 2 currency"
++    },
++    {
++     "type": 263002,
++     "label": "Act 3 currency"
++    },
++    {
++     "type": 263003,
++     "label": "Act 4 currency"
++    },
++    {
++     "type": 263004,
++     "label": "Mystery box tokens"
++    }
++   ]
++  },
++  {
++   "id": "newyears2023",
++   "name": "New Year 2023",
++   "season": "newyear",
++   "year": 2023,
++   "start": 1674050460,
++   "end": 1675260000,
++   "currencies": [
++    {
++     "type": 264000,
++     "label": "Event currency"
++    },
++    {
++     "type": 264001,
++     "label": "Mystery box tokens"
++    }
++   ]
++  },
++  {
++   "id": "awarmfyrewelcome",
++   "name": "A Warmfyre Welcome",
++   "season": "story",
++   "year": 2023,
++   "start": 1675864860,
++   "end": 1678892400,
++   "currencies": [
++    {
++     "type": 265000,
++     "label": "Act 1 currency"
++    },
++    {
++     "type": 265001,
++     "label": "Act 2 currency"
++    },
++    {
++     "type": 265002,
++     "label": "Act 3 currency"
++    },
++    {
++     "type": 265003,
++     "label": "Act 4 currency"
++    },
++    {
++     "type": 265004,
++     "label": "Tokens"
++    }
++   ]
++  },
++  {
++   "id": "shivermebarnacles",
++   "name": "Shiver Me Barnacles",
++   "season": "story",
++   "year": 2023,
++   "start": 1679497260,
++   "end": 1680706800,
++   "currencies": [
++    {
++     "type": 266000,
++     "label": "Event currency"
++    },
++    {
++     "type": 266001,
++     "label": "Mystery box tokens"
++    }
++   ]
++  },
++  {
++   "id": "heavenwontwait",
++   "name": "Heaven Wont Wait",
++   "season": "story",
++   "year": 2023,
++   "start": 1681311660,
++   "end": 1684335600,
++   "currencies": [
++    {
++     "type": 267000,
++     "label": "Act 1 currency"
++    },
++    {
++     "type": 267001,
++     "label": "Act 2 currency"
++    },
++    {
++     "type": 267002,
++     "label": "Act 3 currency"
++    },
++    {
++     "type": 267003,
++     "label": "Act 4 currency"
++    },
++    {
++     "type": 267004,
++     "label": "Mystery box tokens"
++    }
++   ]
++  },
++  {
++   "id": "forallrichmankind",
++   "name": "For All Rich Mankind",
++   "season": "story",
++   "year": 2023,
++   "start": 1684335660,
++   "end": 1685545200,
++   "currencies": [
++    {
++     "type": 268000,
++     "label": "Event currency"
++    }
++   ]
++  },
++  {
++   "id": "fore",
++   "name": "Fore",
++   "season": "story",
++   "year": 2023,
++   "start": 1686150060,
++   "end": 1689174000,
++   "currencies": [
++    {
++     "type": 269000,
++     "label": "Act 1 currency"
++    },
++    {
++     "type": 269001,
++     "label": "Act 2 currency"
++    },
++    {
++     "type": 269002,
++     "label": "Act 3 currency"
++    },
++    {
++     "type": 269003,
++     "label": "Act 4 currency"
++    },
++    {
++     "type": 269004,
++     "label": "Mystery box tokens"
++    }
++   ]
++  },
++  {
++   "id": "foodwars",
++   "name": "Food Wars",
++   "season": "story",
++   "year": 2023,
++   "start": 1689174060,
++   "end": 1690383600,
++   "currencies": [
++    {
++     "type": 270000,
++     "label": "Event currency"
++    }
++   ]
++  },
++  {
++   "id": "mirrormayhem",
++   "name": "Mirror Mayhem",
++   "season": "story",
++   "year": 2023,
++   "start": 1690988460,
++   "end": 1694012400,
++   "currencies": [
++    {
++     "type": 271000,
++     "label": "Act 1 currency"
++    },
++    {
++     "type": 271001,
++     "label": "Act 2 currency"
++    },
++    {
++     "type": 271002,
++     "label": "Act 3 currency"
++    },
++    {
++     "type": 271003,
++     "label": "Act 4 currency"
++    },
++    {
++     "type": 271004,
++     "label": "Tokens"
++    }
++   ]
++  },
++  {
++   "id": "ahardplaysnight",
++   "name": "A Hard Plays Night",
++   "season": "story",
++   "year": 2023,
++   "start": 1694617260,
++   "end": 1695826800,
++   "currencies": [
++    {
++     "type": 272000,
++     "label": "Event currency"
++    }
++   ]
++  },
++  {
++   "id": "thohxxxiv",
++   "name": "Halloween 2023",
++   "season": "halloween",
++   "year": 2023,
++   "start": 1696431660,
++   "end": 1700056800,
++   "currencies": [
++    {
++     "type": 273000,
++     "label": "Act 1 currency"
++    },
++    {
++     "type": 273001,
++     "label": "Act 2 currency"
++    },
++    {
++     "type": 273002,
++     "label": "Act 3 currency"
++    },
++    {
++     "type": 273003,
++     "label": "Act 4 currency"
++    },
++    {
++     "type": 273004,
++     "label": "Mystery box tokens"
++    }
++   ]
++  },
++  {
++   "id": "coldturkey",
++   "name": "Thanksgiving 2023",
++   "season": "thanksgiving",
++   "year": 2023,
++   "start": 1700056860,
++   "end": 1701266400,
++   "currencies": [
++    {
++     "type": 274000,
++     "label": "Event currency"
++    },
++    {
++     "type": 274001,
++     "label": "Event currency 2"
++    }
++   ]
++  },
++  {
++   "id": "xmas2023",
++   "name": "Christmas 2023",
++   "season": "christmas",
++   "year": 2023,
++   "start": 1701871260,
++   "end": 1704895200,
++   "currencies": [
++    {
++     "type": 275000,
++     "label": "Act 1 currency"
++    },
++    {
++     "type": 275001,
++     "label": "Act 2 currency"
++    },
++    {
++     "type": 275002,
++     "label": "Act 3 currency"
++    },
++    {
++     "type": 275003,
++     "label": "Act 4 currency"
++    },
++    {
++     "type": 275004,
++     "label": "Mystery box tokens"
++    }
++   ]
++  },
++  {
++   "id": "newyears2024",
++   "name": "New Year 2024",
++   "season": "newyear",
++   "year": 2024,
++   "start": 1705500060,
++   "end": 1706709600,
++   "currencies": [
++    {
++     "type": 276000,
++     "label": "Event currency"
++    }
++   ]
++  },
++  {
++   "id": "fearsofaclown",
++   "name": "Fears Of A Clown",
++   "season": "story",
++   "year": 2024,
++   "start": 1707318060,
++   "end": 1710342000,
++   "currencies": [
++    {
++     "type": 277000,
++     "label": "Act 1 currency"
++    },
++    {
++     "type": 277001,
++     "label": "Act 2 currency"
++    },
++    {
++     "type": 277002,
++     "label": "Act 3 currency"
++    },
++    {
++     "type": 277003,
++     "label": "Act 4 currency"
++    },
++    {
++     "type": 277004,
++     "label": "Mystery box tokens"
++    }
++   ]
++  },
++  {
++   "id": "thegreatburnsby",
++   "name": "The Great Burnsby",
++   "season": "story",
++   "year": 2024,
++   "start": 1710943260,
++   "end": 1712152800,
++   "currencies": [
++    {
++     "type": 278000,
++     "label": "Event currency"
++    }
++   ]
++  },
++  {
++   "id": "thesimpsanos",
++   "name": "The Simpsanos",
++   "season": "story",
++   "year": 2024,
++   "start": 1712761260,
++   "end": 1715785200,
++   "currencies": [
++    {
++     "type": 279000,
++     "label": "Act 1 currency"
++    },
++    {
++     "type": 279001,
++     "label": "Act 2 currency"
++    },
++    {
++     "type": 279002,
++     "label": "Act 3 currency"
++    },
++    {
++     "type": 279003,
++     "label": "Act 4 currency"
++    },
++    {
++     "type": 279004,
++     "label": "Mystery box tokens"
++    }
++   ]
++  },
++  {
++   "id": "charitycase",
++   "name": "Charity Case",
++   "season": "story",
++   "year": 2024,
++   "start": 1716390060,
++   "end": 1717599600,
++   "currencies": [
++    {
++     "type": 280000,
++     "label": "Event currency"
++    }
++   ]
++  },
++  {
++   "id": "summerofourdiscontent",
++   "name": "Summer 2024",
++   "season": "summer",
++   "year": 2024,
++   "start": 1717599660,
++   "end": 1721228400,
++   "currencies": [
++    {
++     "type": 281000,
++     "label": "Act 1 currency"
++    },
++    {
++     "type": 281001,
++     "label": "Act 2 currency"
++    },
++    {
++     "type": 281002,
++     "label": "Act 3 currency"
++    },
++    {
++     "type": 281003,
++     "label": "Act 4 currency"
++    },
++    {
++     "type": 281004,
++     "label": "Mystery box tokens"
++    }
++   ]
++  },
++  {
++   "id": "themayflowermaplebowl",
++   "name": "The Mayflower Maple Bowl",
++   "season": "story",
++   "year": 2024,
++   "start": 1721228460,
++   "end": 1723042800,
++   "currencies": [
++    {
++     "type": 282000,
++     "label": "Event currency"
++    }
++   ]
++  },
++  {
++   "id": "abartfuture",
++   "name": "A Bart Future",
++   "season": "story",
++   "year": 2024,
++   "start": 1723042860,
++   "end": 1726671600,
++   "currencies": [
++    {
++     "type": 283000,
++     "label": "Act 1 currency"
++    },
++    {
++     "type": 283001,
++     "label": "Act 2 currency"
++    },
++    {
++     "type": 283002,
++     "label": "Act 3 currency"
++    },
++    {
++     "type": 283003,
++     "label": "Act 4 currency"
++    },
++    {
++     "type": 283004,
++     "label": "Mystery box tokens"
++    }
++   ]
++  },
++  {
++   "id": "tstote",
++   "name": "Farewell 2024",
++   "season": "story",
++   "year": 2024,
++   "start": 1727362860,
++   "end": 1737759600,
++   "packaged": false
++  }
++ ]
++}
+diff --git a/src/thumbsons-clock.js b/src/thumbsons-clock.js
+new file mode 100644
+index 0000000..753efed
+--- /dev/null
++++ b/src/thumbsons-clock.js
+@@ -0,0 +1,32 @@
++// The Thumbsons: the game's clock (GPL-3.0, like the rest of this server).
++//
++// The game asks GET /mh/games/lobby/time when it starts, then keeps its own clock from that answer. Upstream answered
++// a fixed time once an event was set, so the game's clock stood still from one session to the next. Here the game's
++// time is real time minus an offset: it runs, and an event's days follow the real calendar.
++//
++// The offset is set once, before the server listens (thumbsons-events.js decides it). THUMBSONS_GAME_DATE (an ISO
++// date) sets it directly, for tests.
++let offsetMs = 0;
++
++export function setOffsetMs(ms) {
++  offsetMs = Math.round(Number(ms) || 0);
++}
++
++export function offset() {
++  return offsetMs;
++}
++
++// The time the game is told, in milliseconds since 1970.
++export function gameNow(realNow = Date.now()) {
++  return realNow - offsetMs;
++}
++
++// The dashboard's "set event" sends the time the game should see now.
++export function setGameNow(ms, realNow = Date.now()) {
++  setOffsetMs(ms ? realNow - Number(ms) : 0);
++}
++
++if (process.env.THUMBSONS_GAME_DATE) {
++  const t = Date.parse(process.env.THUMBSONS_GAME_DATE);
++  if (!Number.isNaN(t)) setGameNow(t);
++}
 diff --git a/src/thumbsons-config.js b/src/thumbsons-config.js
 new file mode 100644
-index 0000000..ab032e3
+index 0000000..e51db74
 --- /dev/null
 +++ b/src/thumbsons-config.js
-@@ -0,0 +1,58 @@
+@@ -0,0 +1,65 @@
 +// The Thumbsons: where the server keeps its settings, log and saves (GPL-3.0, like the rest of this server).
 +//
 +// The app runs this server from inside its bundle, which stays read-only. So the config comes from the file named
@@ -255,6 +3809,13 @@ index 0000000..ab032e3
 +
 +const config = JSON.parse(fs.readFileSync(configPath, "utf8"));
 +export default config;
++
++// A new player has no saves folder yet. It's made here, before anything else: every controller opens users.db in it
++// while it's being imported, and SQLite makes the file but not the folder. A database that didn't open never answers
++// a query, so the game waited for its sign-in until it gave up. If the folder can't be made, index.js says so.
++try {
++  if (config.dataDirectory) fs.mkdirSync(config.dataDirectory, { recursive: true });
++} catch {}
 +
 +// The server records each player's save files by full path in users.db (LandSavePath, CurrencySavePath) the first
 +// time it saves them, and uses those paths from then on. A data folder that was copied or moved would keep reading
@@ -297,10 +3858,10 @@ index 0000000..ab032e3
 +}
 diff --git a/src/thumbsons-content.js b/src/thumbsons-content.js
 new file mode 100644
-index 0000000..3e8d3f4
+index 0000000..297e74e
 --- /dev/null
 +++ b/src/thumbsons-content.js
-@@ -0,0 +1,160 @@
+@@ -0,0 +1,247 @@
 +// The Thumbsons: the game's content packages, and which requests the server answers (GPL-3.0, like the rest of
 +// this server).
 +//
@@ -309,8 +3870,9 @@ index 0000000..3e8d3f4
 +// the content server (config.thumbsonsContentOrigin) the first time the game asks for it:
 +//   - it is saved in full under a temporary name, then renamed, so a half-downloaded file is never served
 +//   - it is served from the folder from then on
-+//   - a package the content server doesn't have is remembered (config.thumbsonsContentMisses), so it isn't
-+//     asked for again on every launch
++//   - a package the content server doesn't have is remembered for a day (config.thumbsonsContentMisses), so it isn't
++//     asked for on every launch, but one wrong "not found" (a hotel's Wi-Fi page, say) doesn't block it for good. The
++//     content's index is always asked for: no game starts without it
 +// With downloads off, this is a plain static folder and nothing is fetched.
 +import crypto from "crypto";
 +import express from "express";
@@ -318,6 +3880,7 @@ index 0000000..3e8d3f4
 +import http from "http";
 +import https from "https";
 +import path from "path";
++import zlib from "zlib";
 +
 +// The server listens on 127.0.0.1 only. A web page can still reach it through a name it controls that resolves
 +// to 127.0.0.1 (DNS rebinding), so requests must also be addressed to this computer by name.
@@ -345,6 +3908,8 @@ index 0000000..3e8d3f4
 +}
 +
 +const kIdleMs = 60000; // give up on a download that sends nothing for this long
++const kMissMs = 24 * 3600 * 1000; // how long a package the content server didn't have isn't asked for again
++const kIndex = "dlc/DLCIndex.zip";
 +
 +// One GET, with no redirects (the caller treats any answer but 2xx, 403 and 404 as a failure). This uses Node's http
 +// client, not fetch: when a content server closes the connection right after a package that is still being written
@@ -361,6 +3926,9 @@ index 0000000..3e8d3f4
 +  const root = path.resolve(config.localDlcFolder);
 +  const router = express.Router();
 +  router.use(express.static(root));
++  // For the server's own use (languageRoute): the package's file, downloaded first if need be; null if it can't be had.
++  router.has = (rel) => fs.existsSync(path.join(root, rel));
++  router.package = async (rel) => (router.has(rel) ? path.join(root, rel) : null);
 +
 +  const origin = config.thumbsonsContentOrigin;
 +  if (config.thumbsonsContentDownloads !== true || typeof origin !== "string" || !/^https?:\/\/[^/]+\/(.*\/)?$/.test(origin)) {
@@ -370,16 +3938,22 @@ index 0000000..3e8d3f4
 +  log(1, "Content: served from " + root + "; missing packages are downloaded from " + origin);
 +
 +  const missesFile = config.thumbsonsContentMisses;
-+  let misses = new Set();
++  let misses = new Map(); // package path -> when the content server didn't have it (ms)
 +  try {
-+    if (missesFile) misses = new Set(JSON.parse(fs.readFileSync(missesFile, "utf8")));
++    // (1.0.x kept a plain list, with no times: those are asked for again.)
++    const kept = missesFile ? JSON.parse(fs.readFileSync(missesFile, "utf8")) : {};
++    if (!Array.isArray(kept)) misses = new Map(Object.entries(kept).filter(([, at]) => typeof at === "number"));
 +  } catch {
-+    misses = new Set();
++    misses = new Map();
 +  }
++  const missing = (rel) => {
++    const since = Date.now() - (misses.get(rel) ?? -Infinity);
++    return since >= 0 && since < kMissMs;
++  };
 +  const saveMisses = () => {
 +    if (!missesFile) return;
 +    const tmp = missesFile + ".tmp";
-+    fs.writeFileSync(tmp, JSON.stringify([...misses].sort(), null, 1) + "\n");
++    fs.writeFileSync(tmp, JSON.stringify(Object.fromEntries([...misses].sort()), null, 1) + "\n");
 +    fs.renameSync(tmp, missesFile);
 +  };
 +
@@ -396,13 +3970,16 @@ index 0000000..3e8d3f4
 +    try {
 +      const response = await get(new URL(rel, origin), abort.signal);
 +      const status = response.statusCode;
-+      if (status === 404 || status === 403) {
++      if (status === 404) {
 +        response.resume();
-+        misses.add(rel);
-+        saveMisses();
++        if (rel !== kIndex) {
++          misses.set(rel, Date.now());
++          saveMisses();
++        }
 +        log(1, "Content: the content server doesn't have " + rel);
 +        return false;
 +      }
++      // Not remembered: a refusal (403) can be a proxy's, or pass with time, and the package is asked for again.
 +      if (status < 200 || status > 299) {
 +        response.resume();
 +        throw new Error("HTTP " + status);
@@ -439,20 +4016,35 @@ index 0000000..3e8d3f4
 +    }
 +  }
 +
++  // True once it's in the folder; false if the content server doesn't have it. Throws when it couldn't be downloaded.
++  function fetchPackage(rel, dest) {
++    if (missing(rel)) return Promise.resolve(false);
++    let pending = inFlight.get(rel);
++    if (!pending) {
++      pending = download(rel, dest).finally(() => inFlight.delete(rel));
++      inFlight.set(rel, pending);
++    }
++    return pending;
++  }
++
++  const here = router.package;
++  router.package = async (rel) => {
++    try {
++      return (await here(rel)) ?? ((await fetchPackage(rel, path.join(root, rel))) ? path.join(root, rel) : null);
++    } catch (error) {
++      log(2, "Content: couldn't download " + rel + ": " + error.message);
++      return null;
++    }
++  };
++
 +  router.use(async (req, res, next) => {
 +    if (req.method !== "GET" && req.method !== "HEAD") return next();
 +    const rel = safePath(req.path);
 +    if (!rel) return next();
 +    const dest = path.join(root, rel);
 +    if (!dest.startsWith(root + path.sep)) return next();
-+    if (misses.has(rel)) return next();
-+    let pending = inFlight.get(rel);
-+    if (!pending) {
-+      pending = download(rel, dest).finally(() => inFlight.delete(rel));
-+      inFlight.set(rel, pending);
-+    }
 +    try {
-+      if (!(await pending)) return next();
++      if (!(await fetchPackage(rel, dest))) return next();
 +      res.sendFile(dest);
 +    } catch (error) {
 +      log(2, "Content: couldn't download " + rel + ": " + error.message);
@@ -461,23 +4053,797 @@ index 0000000..3e8d3f4
 +  });
 +  return router;
 +}
-diff --git a/src/thumbsons-town.js b/src/thumbsons-town.js
++
++// The first file in a zip, as text (the content's indexes are zips with one file).
++function firstInZip(file) {
++  const zip = fs.readFileSync(file);
++  if (zip.length < 30 || zip.readUInt32LE(0) !== 0x04034b50) throw new Error("not a zip");
++  const from = 30 + zip.readUInt16LE(26) + zip.readUInt16LE(28);
++  const size = zip.readUInt32LE(18);
++  const body = zip.subarray(from, size ? from + size : undefined);
++  return (zip.readUInt16LE(8) === 0 ? body : zlib.inflateRawSync(body)).toString("utf8");
++}
++
++// The packages one language needs, from the content's index: {size of screen: [package path, texts first]}. (The ones
++// for every size are in each.)
++function languagePackages(index, code) {
++  const every = [];
++  const sizes = {};
++  for (const [, attributes, body] of index.matchAll(/<Package\b([^>]*)>(.*?)<\/Package>/gs)) {
++    const attribute = (name) => new RegExp("\\b" + name + '="([^"]*)"').exec(attributes)?.[1];
++    const value = (name) => new RegExp("<" + name + ' val="([^"]*)"').exec(body)?.[1];
++    if (value("Language") !== code || !["all", "android"].includes(attribute("platform"))) continue;
++    const rel = safePath((value("FileName") ?? "").replace(":", "/"));
++    if (!rel) continue;
++    if (attribute("tier") === "all") every.push(rel);
++    else (sizes[attribute("tier")] ??= []).push(rel);
++  }
++  if (!Object.keys(sizes).length && every.length) sizes.all = [];
++  return Object.fromEntries(Object.entries(sizes).map(([size, list]) => [size, [...new Set([...every, ...list])]]));
++}
++
++// GET /thumbsons/language/<code as in the content's index>: whether the game can start in this language (the app asks
++// before it does, host/src/backend.cpp). {"ready", "missing"}: ready when every file of it is here, or when the next
++// one could be downloaded just now: the game asks for the rest itself. Without this, a language whose files can't be
++// had would leave the player at the game's download error.
++export function languageRoute(content, log) {
++  const kSize = "ipad3"; // the size the game picks here (BGAndroidInfo's model: a tablet with a fine screen)
++  return async (req, res) => {
++    const answer = { ready: false, missing: 0 };
++    try {
++      const master = await content.package(kIndex);
++      const name = master && /<IndexFile index="([^"]+)"/.exec(firstInZip(master))?.[1];
++      const file = name && safePath(name.replace(":", "/")) && (await content.package(name.replace(":", "/")));
++      const sizes = file ? languagePackages(firstInZip(file), String(req.params.code)) : {};
++      const absent = (list) => list.filter((rel) => !content.has(rel));
++      const lists = Object.values(sizes);
++      if (lists.some((list) => absent(list).length === 0)) answer.ready = true;
++      else if (lists.length) {
++        const wanted = absent(sizes[kSize] ?? lists[0]);
++        answer.ready = (await content.package(wanted[0])) !== null;
++        answer.missing = wanted.length - (answer.ready ? 1 : 0);
++      }
++    } catch (error) {
++      log(2, "Content: can't tell about the language " + JSON.stringify(req.params.code) + ": " + error.message);
++    }
++    res.json(answer);
++  };
++}
+diff --git a/src/thumbsons-events.js b/src/thumbsons-events.js
 new file mode 100644
-index 0000000..3dd293e
+index 0000000..94a7f6b
 --- /dev/null
-+++ b/src/thumbsons-town.js
-@@ -0,0 +1,82 @@
-+// The Thumbsons: importing a town (GPL-3.0, like the rest of this server).
++++ b/src/thumbsons-events.js
+@@ -0,0 +1,275 @@
++// The Thumbsons: which event the game plays, by the date (GPL-3.0, like the rest of this server).
 +//
-+// A town is one protobuf file, Data.LandMessage in TappedOut.proto: <dataDirectory>/<MayhemId>/<MayhemId>.land.
-+// The app checks a town file with this script before it puts it in place:
++// The game's events are long over, but the game still starts one when its clock says the event is on. So the game's
++// clock is set before the server listens (thumbsons-clock.js), and that chooses the event:
 +//
-+//   node src/thumbsons-town.js check FILE    -> one line of JSON: {"ok":true,"level":12,"buildings":340}
-+//                                               or {"ok":false,"error":"..."}
++//   auto    (the default) today's date, in the newest earlier year that had an event on that day. A holiday (New Year,
++//           Valentine's, Spring, Pride, Summer, Halloween, Thanksgiving, Christmas) beats a story event; then the
++//           newest year wins. The clock is set back whole years, so the event's days follow the real calendar.
++//           Seasons switched off (and story events, if switched off) aren't chosen.
++//   pinned  one event, from its first day; the clock then runs. When the event is over, back to auto; or, with
++//           repeat, the clock goes back to its first day again (the town's times with it: its progress stays).
++//   date    a day of the player's choosing (2014-01-01 to 2024-09-25): the game's clock is that day when it was
++//           chosen, then runs. Whatever event the game had on that day is on. When the clock reaches EA's farewell
++//           (FAREWELL), back to auto.
++//   off     the real date (no event: they're all over).
 +//
-+// When the player has no town yet, the app leaves the file at <dataDirectory>/.imported-town.land, and the first
-+// time the game asks for its town (GET protoland) the server moves it into place and serves it (adoptImportedTown).
-+// Its "id" is the player's own once served: the GET handler sets it, so a town from another account works too.
++// When the clock goes back (to an older year), every time in the town goes back by as much (thumbsons-save.js), so
++// jobs and buildings keep the time they had left. When it goes forward, nothing needs to change.
++//
++// config.thumbsonsEvents = {mode: "auto"|"pinned"|"date"|"off", pinned: "<event id>", pinnedAt: <ms>, repeat: bool,
++//   date: "YYYY-MM-DD", dateSetAt: <ms>, seasons: {<season>: false, ...}, story: false} (the app writes it; what's
++//   left out is the default: a season or story events on, no repeat).
++// config.thumbsonsGameSaves = the game's own save folder (<data>/data/files/save), so its copies move too.
++// <backend>/thumbsons-clock.json keeps what was chosen, for the next start and for the launcher.
++//
++//   node src/thumbsons-events.js today CONFIG [SETTINGS]   what Play would choose now (changes nothing), as JSON;
++//                                                          SETTINGS: config.thumbsonsEvents, in place of CONFIG's
++//   node src/thumbsons-events.js list            the calendar, as JSON
++import fs from "fs";
++import path from "path";
++import { fileURLToPath } from "url";
++import { setOffsetMs } from "./thumbsons-clock.js";
++import { catchUpFile, catchUpTown, players, shiftTown } from "./thumbsons-save.js";
++import { importedTownName } from "./thumbsons-town.js";
++
++const here = path.dirname(fileURLToPath(import.meta.url));
++const DAY_MS = 86400000;
++const FIRST_YEAR = 2014;
++// The days a date of the player's choosing may be: from the first year with events to the day before EA's farewell.
++export const FIRST_DATE = "2014-01-01";
++export const LAST_DATE = "2024-09-25";
++// EA's farewell (the game's TSTOTE event, tstote_gameconfig.xml's TSTOTE_Early): from then the game announces that it
++// can only be played until January 24, 2025, counts down to it, and then says "The end." No date is kept past it.
++export const FAREWELL = Date.parse("2024-09-26T14:01:00Z");
++
++let calendarCache = null;
++export function calendar() {
++  calendarCache ??= JSON.parse(fs.readFileSync(path.join(here, "thumbsons-calendar.json"), "utf8"));
++  return calendarCache;
++}
++
++const rank = (e) => (e.season === "story" ? 1 : 2);
++// Events Automatic may choose: shown in the list, and with content the game has.
++const playable = (e) => !e.hidden && e.packaged !== false;
++
++// The same moment, `years` earlier. (February 29 becomes March 1.)
++export function yearsBack(ms, years) {
++  const d = new Date(ms);
++  d.setUTCFullYear(d.getUTCFullYear() - years);
++  return d.getTime();
++}
++
++// The events on at the game time `ms`.
++export function eventsAt(ms, events = calendar().events) {
++  const s = ms / 1000;
++  return events.filter((e) => e.start <= s && s < e.end);
++}
++
++// The player's switches for Automatic: a season, or story events, switched off isn't chosen.
++const wanted = (e, prefs) =>
++  e.season === "story" ? prefs?.story !== false : !(prefs?.seasons && prefs.seasons[e.season] === false);
++
++// "YYYY-MM-DD" in the range a date may be: its midnight (UTC, ms), else null.
++export function parseDay(text) {
++  if (typeof text !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(text) || text < FIRST_DATE || text > LAST_DATE) return null;
++  const ms = Date.parse(text + "T00:00:00Z");
++  return Number.isFinite(ms) && new Date(ms).toISOString().slice(0, 10) === text ? ms : null;
++}
++
++// Automatic: {years, event} for the real time `now`, from the events on today's date in earlier years. The event on
++// last time (`lastEvent`, at `lastYears`) goes on while it's on, unless a holiday has come since a story event: the
++// clock only moves when it must. Otherwise a holiday before a story event; then one with a week or more left (one
++// that's ending would soon be followed by another jump); then the newest year; then the one with the most time left.
++// With none, `lastYears` stays (no jump).
++const WEEK_MS = 7 * DAY_MS;
++export function chooseAuto(now, lastYears = null, events = calendar().events, prefs = {}, lastEvent = null) {
++  const latest = new Date(now).getUTCFullYear() - FIRST_YEAR;
++  const found = [];
++  for (let years = 1; years <= latest; years++) {
++    const game = yearsBack(now, years);
++    for (const e of eventsAt(game, events))
++      if (playable(e) && wanted(e, prefs)) found.push({ years, event: e, left: e.end * 1000 - game });
++  }
++  if (found.length === 0) return { years: lastYears ?? Math.max(1, new Date(now).getUTCFullYear() - 2024), event: null };
++  const best = Math.max(...found.map((f) => rank(f.event)));
++  const going = found.find((f) => f.event.id === lastEvent && f.years === lastYears && rank(f.event) === best);
++  if (going) return { years: going.years, event: going.event };
++  found.sort(
++    (a, b) =>
++      rank(b.event) - rank(a.event) ||
++      Number(b.left >= WEEK_MS) - Number(a.left >= WEEK_MS) ||
++      a.years - b.years ||
++      b.left - a.left ||
++      b.event.start - a.event.start,
++  );
++  return { years: found[0].years, event: found[0].event };
++}
++
++// What the game's clock should be, from the settings and what was chosen last time.
++//   {mode, offsetMs, years, event, pinnedEnds, repeat, date, note}
++export function decide(settings = {}, last = null, now = Date.now(), events = calendar().events) {
++  const mode = ["off", "pinned", "date"].includes(settings.mode) ? settings.mode : "auto";
++  const prefs = { seasons: settings.seasons, story: settings.story };
++  const auto = (note) => ({ ...decide({ ...settings, mode: "auto" }, last, now, events), note });
++  if (mode === "off") return { mode, offsetMs: 0, years: 0, event: null };
++  if (mode === "date") {
++    const day = parseDay(settings.date);
++    if (day === null) return auto(`no date "${settings.date}": Automatic`);
++    // The game's time when the date was chosen: that day, at the time of day it was chosen. From there it runs.
++    const setAt = Number(settings.dateSetAt) || now;
++    const offsetMs = setAt - (day + (((setAt % DAY_MS) + DAY_MS) % DAY_MS));
++    if (now - offsetMs >= FAREWELL) return auto(`your date reached 26 Sep 2024, when EA's farewell began: back to Automatic`);
++    const on = eventsAt(now - offsetMs, events).sort((a, b) => rank(b) - rank(a) || Number(!a.hidden) - Number(!b.hidden) || b.start - a.start);
++    return { mode, offsetMs, years: null, event: on.find((e) => !e.hidden) ?? on[0] ?? null, date: settings.date };
++  }
++  if (mode === "pinned") {
++    const e = events.find((x) => x.id === settings.pinned);
++    const pinnedAt = Number(settings.pinnedAt) || now;
++    if (e) {
++      // The game time at pinnedAt is the event's first day (an hour in); from there it runs.
++      const first = e.start * 1000 + 3600000;
++      const end = e.end * 1000;
++      let offsetMs = pinnedAt - first;
++      let gameNow = now - offsetMs;
++      // Repeat: as many times round as have passed; each time round, the clock goes back to its first day.
++      if (settings.repeat && gameNow >= end && end > first) {
++        offsetMs += Math.floor((gameNow - first) / (end - first)) * (end - first);
++        gameNow = now - offsetMs;
++      }
++      if (gameNow < end)
++        return { mode, offsetMs, years: null, event: e, pinnedEnds: now + (end - gameNow), repeat: !!settings.repeat };
++      return auto(`${e.name} is over: back to Automatic`);
++    }
++    return auto(`no event "${settings.pinned}": Automatic`);
++  }
++  const lastYears = last && last.mode === "auto" && Number.isInteger(last.years) ? last.years : null;
++  const lastEvent = last && last.mode === "auto" && last.event ? last.event.id : null;
++  const { years, event } = chooseAuto(now, lastYears, events, prefs, lastEvent);
++  // The same years as last time: the same offset, so the clock doesn't creep by a leap day.
++  const offsetMs = years === lastYears && Number.isFinite(last.offsetMs) ? last.offsetMs : now - yearsBack(now, years);
++  return { mode, offsetMs, years, event };
++}
++
++// What's coming up: the event at the next start, then each change over the next `days` days, as the game would see
++// it starting on each of them: [{at (ms), event: {id, name} | null}]. A change takes effect at the first start on or
++// after its day.
++export function upcoming(settings = {}, last = null, now = Date.now(), days = 120, events = calendar().events) {
++  const out = [];
++  let state = last;
++  for (let d = 0; d <= days; d++) {
++    const at = now + d * DAY_MS;
++    const c = decide(settings, state, at, events);
++    const id = c.event ? c.event.id : null;
++    if (out.length === 0 || (out[out.length - 1].event?.id ?? null) !== id)
++      out.push({ at, event: c.event ? { id: c.event.id, name: c.event.name } : null });
++    state = { mode: c.mode, years: c.years, offsetMs: c.offsetMs, event: c.event ? { id: c.event.id } : null };
++  }
++  return out;
++}
++
++const statePath = (configPath) => path.join(path.dirname(configPath), "thumbsons-clock.json");
++
++export function readState(configPath) {
++  try {
++    return JSON.parse(fs.readFileSync(statePath(configPath), "utf8"));
++  } catch {
++    return null;
++  }
++}
++
++function describe(choice, now) {
++  const e = choice.event;
++  return {
++    mode: choice.mode,
++    offsetMs: choice.offsetMs,
++    years: choice.years,
++    gameNow: now - choice.offsetMs,
++    event: e ? { id: e.id, name: e.name, season: e.season, year: e.year, endsAt: now + (e.end * 1000 - (now - choice.offsetMs)) } : null,
++    pinnedEnds: choice.pinnedEnds ?? null,
++    repeat: choice.repeat ?? false,
++    date: choice.date ?? null,
++    note: choice.note ?? null,
++    decidedAt: now,
++  };
++}
++
++// Before the server listens: choose, move the towns' times if the clock goes back, set the clock, remember it.
++export async function prepareClock(config, configPath, log, now = Date.now()) {
++  if (process.env.THUMBSONS_GAME_DATE) {
++    log(1, "Clock: set by THUMBSONS_GAME_DATE, for a test (the town isn't moved)");
++    return null;
++  }
++  const last = readState(configPath);
++  const lastOffset = Number.isFinite(last?.offsetMs) ? last.offsetMs : 0; // before 1.1, the game ran on real time
++  const choice = decide(config.thumbsonsEvents ?? {}, last, now);
++  const back = choice.offsetMs - lastOffset; // > 0: the game's clock goes back by that much
++  if (back > 60000) {
++    const seconds = -Math.round(back / 1000);
++    for (const id of players(config.dataDirectory)) {
++      try {
++        const moved = await shiftTown(config.dataDirectory, config.thumbsonsGameSaves, id, seconds);
++        log(1, `Clock: moved player ${id}'s town ${Math.round(back / DAY_MS)} days earlier (${moved.join("/")} times)`);
++      } catch (e) {
++        // The town stays as it was, and so does the clock: better no event than a town that waits for years.
++        log(2, `Clock: couldn't move player ${id}'s town (${e.message}); keeping the clock as it was`);
++        setOffsetMs(lastOffset);
++        return null;
++      }
++    }
++  }
++  setOffsetMs(choice.offsetMs);
++  // A town saved after the game's date (a backup restored, or a town imported, from before the clock moved) comes
++  // back to it. A failure here leaves that town as it was; the clock stands.
++  const gameNowSeconds = Math.floor((now - choice.offsetMs) / 1000);
++  for (const id of players(config.dataDirectory)) {
++    try {
++      const moved = await catchUpTown(config.dataDirectory, config.thumbsonsGameSaves, id, gameNowSeconds);
++      if (moved.some((s) => s))
++        log(1, `Clock: player ${id}'s town was saved after the game's date: moved back ${moved.map((s) => Math.round(-s / 86400) + " days").join("/")}`);
++    } catch (e) {
++      log(2, `Clock: couldn't check player ${id}'s town against the game's date (${e.message})`);
++    }
++  }
++  // A town imported for a player who hasn't played yet waits beside the players' folders until the first GET
++  // protoland adopts it: it comes to the game's date too.
++  const waiting = config.dataDirectory ? path.join(config.dataDirectory, importedTownName) : "";
++  if (waiting && fs.existsSync(waiting)) {
++    try {
++      const moved = await catchUpFile(waiting, gameNowSeconds);
++      if (moved) log(1, `Clock: the imported town was saved after the game's date: moved back ${Math.round(-moved / 86400)} days`);
++    } catch (e) {
++      log(2, `Clock: couldn't check the imported town against the game's date (${e.message})`);
++    }
++  }
++  const state = describe(choice, now);
++  fs.writeFileSync(statePath(configPath), JSON.stringify(state, null, 2));
++  log(
++    1,
++    `Clock: ${choice.mode}, game date ${new Date(state.gameNow).toISOString().slice(0, 10)}` +
++      (choice.event ? `, ${choice.event.name}` : ", no event") +
++      (choice.note ? ` (${choice.note})` : ""),
++  );
++  return state;
++}
++
++// Same answer as prepareClock, without changing anything; with what's coming up.
++export function preview(config, configPath, now = Date.now()) {
++  const settings = config.thumbsonsEvents ?? {};
++  const last = readState(configPath);
++  return { ...describe(decide(settings, last, now), now), upcoming: upcoming(settings, last, now) };
++}
++
++if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
++  const [command, configFile, settings] = process.argv.slice(2);
++  if (command === "list") {
++    console.log(JSON.stringify(calendar()));
++  } else if (command === "today" && configFile) {
++    // SETTINGS (config.thumbsonsEvents as JSON) stand in for the config's: the config needn't exist yet.
++    const config = settings ? { thumbsonsEvents: JSON.parse(settings) } : JSON.parse(fs.readFileSync(configFile, "utf8"));
++    console.log(JSON.stringify(preview(config, configFile)));
++  } else {
++    console.error("usage: node thumbsons-events.js today CONFIG [SETTINGS] | list");
++    process.exit(2);
++  }
++}
+diff --git a/src/thumbsons-mods.js b/src/thumbsons-mods.js
+new file mode 100644
+index 0000000..fcfe7c1
+--- /dev/null
++++ b/src/thumbsons-mods.js
+@@ -0,0 +1,248 @@
++// The Thumbsons: mods, for the app's Mods window (GPL-3.0, like the rest of this server).
++//
++// The app runs this while the server is stopped, after backing up the town, with the server's config (the one it
++// writes before each start: dataDirectory, thumbsonsGameSaves). Each answer is one line of JSON.
++//
++//   node src/thumbsons-mods.js read CONFIG          {"ok":true,"players":[{"id","level","xp","money","donuts",
++//                                                     "currency":{"TYPE":N}}]} (donuts null: no donuts file yet; with
++//                                                     more than one town, the one the game opens comes first)
++//   node src/thumbsons-mods.js apply CONFIG JSON    JSON: {"id", "donuts":N, "money":N, "level":N, "xp":N,
++//                                                     "currency":{"TYPE":N}}, any of them. "id" says which player (it
++//                                                     may be left out: the town the game opens). The answer's "before"
++//                                                     holds the values it changed, as they were, for Undo.
++//   node src/thumbsons-mods.js put CONFIG JSON      puts back an answer's "before" as it is (its donuts file exactly,
++//                                                     "donutsFile" in base64; null: the file goes; a currency null: it
++//                                                     goes from the town)
++//   node src/thumbsons-mods.js skip CONFIG HOURS [ID]  every time in the player's town goes HOURS earlier: what was
++//                                                     building or waiting is done (negative: later again, for Undo)
++//
++// "currency" is an event's own currency (its prize track's, its tokens): the town keeps it among its spendables. Only
++// the types the calendar lists for an event (thumbsons-calendar.json) are taken, and only once the town has them: the
++// game makes them when the event starts in it.
++//
++// Every copy of the town changes together (thumbsons-save.js). On any error nothing is written: {"ok":false,"error"}.
++import fs from "fs";
++import path from "path";
++import { fileURLToPath } from "url";
++import { calendar } from "./thumbsons-events.js";
++import { currentPlayer } from "./thumbsons-players.js";
++import {
++  changeTown,
++  donutsFileBytes,
++  players,
++  proto,
++  putDonutsFile,
++  readDonuts,
++  readServerTown,
++  removeDonuts,
++  shiftTown,
++  writeDonuts,
++} from "./thumbsons-save.js";
++
++// What the game takes. Level: the game's levels end well below this; a level it doesn't know would leave the town
++// unplayable, so the Mods window keeps to its own list (MAX_LEVEL).
++export const MAX_LEVEL = 939;
++export const MAX_MONEY = 2000000000;
++export const MAX_DONUTS = 1000000;
++export const MAX_SKIP_HOURS = 24 * 30;
++export const MAX_XP = 2000000000;
++export const MAX_CURRENCY = 99999;
++
++const whole = (v, lo, hi, what) => {
++  const n = typeof v === "string" && /^-?\d+$/.test(v) ? Number(v) : v;
++  if (!Number.isSafeInteger(n) || n < lo || n > hi) throw new Error(`${what}: a whole number from ${lo} to ${hi}`);
++  return n;
++};
++const long = (v) => (v == null ? 0 : typeof v === "object" ? Number(v.toString()) : Number(v));
++
++// The currency types events have (the calendar's), and the one each belongs to.
++export function eventCurrencies() {
++  const out = new Map();
++  for (const e of calendar().events) for (const c of e.currencies ?? []) out.set(Number(c.type), { event: e.id, label: c.label });
++  return out;
++}
++
++function spendables(land) {
++  const out = {};
++  for (const s of land.spendablesData?.spendable ?? []) if (s.type != null) out[String(s.type)] = long(s.amount);
++  return out;
++}
++
++export async function read(config) {
++  const known = eventCurrencies();
++  const out = [];
++  const ids = players(config.dataDirectory);
++  const current = ids.length > 1 ? await currentPlayer(config.dataDirectory) : "";
++  for (const id of ids.sort((a, b) => Number(b === current) - Number(a === current))) {
++    const land = await readServerTown(config.dataDirectory, id);
++    const currency = {};
++    for (const [type, amount] of Object.entries(spendables(land))) if (known.has(Number(type))) currency[type] = amount;
++    out.push({
++      id,
++      level: long(land.userData?.level),
++      xp: long(land.userData?.experience),
++      money: long(land.userData?.money),
++      donuts: await readDonuts(config.dataDirectory, id),
++      currency,
++    });
++  }
++  return { ok: true, current: current || (ids.length === 1 ? ids[0] : ""), players: out };
++}
++
++// The one player a change is for: the one named, or the one whose town the game opens.
++async function playerFor(config, id) {
++  const ids = players(config.dataDirectory);
++  if (ids.length === 0) throw new Error("there's no town yet: play once first");
++  if (id !== undefined && id !== null && id !== "") {
++    if (!ids.includes(String(id))) throw new Error(`there's no town for player ${id}`);
++    return String(id);
++  }
++  const current = await currentPlayer(config.dataDirectory);
++  if (!current) throw new Error("there's more than one town here: say which player");
++  return current;
++}
++
++// Sets the town's values; `want` holds only what changes, a currency null taking it away. Returns them as they were.
++async function change(config, id, want) {
++  const before = { id };
++  const town = want.money !== undefined || want.level !== undefined || want.xp !== undefined || want.currency;
++  if (town) {
++    const Element = (await proto()).lookupType("Data.SpendableElement");
++    await changeTown(config.dataDirectory, config.thumbsonsGameSaves, id, (land, file) => {
++      land.userData ??= {};
++      const u = land.userData;
++      if (!file.local) {
++        // The server's copy says how it was (the game's copies are the same town).
++        if (want.money !== undefined) before.money = long(u.money);
++        if (want.level !== undefined || want.xp !== undefined) {
++          before.level = long(u.level);
++          before.visualLevel = u.visualLevel ?? null;
++          before.xp = long(u.experience);
++        }
++        if (want.currency) {
++          const had = spendables(land);
++          before.currency = {};
++          for (const type of Object.keys(want.currency)) before.currency[type] = had[type] ?? null;
++        }
++      }
++      if (want.money !== undefined) u.money = want.money;
++      // A new level starts at its beginning: no XP toward the next one yet (unless XP is given too).
++      if (want.level !== undefined && want.level !== long(u.level)) {
++        u.level = want.level;
++        u.experience = 0;
++        // The level the game shows. Left behind, it catches up with a "Level Up!" to click away for every level between.
++        u.visualLevel = want.level;
++      }
++      if (want.visualLevel !== undefined) u.visualLevel = want.visualLevel; // Undo: as it was
++      if (want.xp !== undefined) u.experience = want.xp;
++      if (want.currency) {
++        if (!land.spendablesData) throw new Error("the town has no event currencies yet: play once first");
++        const list = (land.spendablesData.spendable ??= []);
++        for (const [type, amount] of Object.entries(want.currency)) {
++          const t = Number(type);
++          const at = list.findIndex((s) => s.type === t);
++          if (amount === null) {
++            if (at >= 0) list.splice(at, 1);
++          } else if (at >= 0) list[at].amount = amount;
++          else if (want.addCurrency) list.push(Element.create({ type: t, amount }));
++          // The game makes an event's currencies when the event starts in it: before that, there's nothing to set.
++          else throw new Error(`event currency ${type}: the town doesn't have it yet (play the event first)`);
++        }
++      }
++    });
++  }
++  if (want.donuts !== undefined || want.donutsFile !== undefined) {
++    before.donuts = await readDonuts(config.dataDirectory, id);
++    before.donutsFile = donutsFileBytes(config.dataDirectory, id); // Undo puts the file back exactly
++    if (want.donutsFile) await putDonutsFile(config.dataDirectory, id, want.donutsFile);
++    else if (want.donuts === null) removeDonuts(config.dataDirectory, id);
++    else await writeDonuts(config.dataDirectory, id, want.donuts);
++  }
++  return before;
++}
++
++export async function apply(config, mods) {
++  if (!mods || typeof mods !== "object" || Array.isArray(mods)) throw new Error("nothing to change");
++  const want = {};
++  for (const k of Object.keys(mods))
++    if (!["id", "donuts", "money", "level", "xp", "currency"].includes(k)) throw new Error(`${k}: not a mod`);
++  if (mods.donuts !== undefined) want.donuts = whole(mods.donuts, 0, MAX_DONUTS, "Donuts");
++  if (mods.money !== undefined) want.money = whole(mods.money, 0, MAX_MONEY, "Money");
++  if (mods.level !== undefined) want.level = whole(mods.level, 1, MAX_LEVEL, "Level");
++  if (mods.xp !== undefined) want.xp = whole(mods.xp, 0, MAX_XP, "XP");
++  if (mods.currency !== undefined) {
++    if (!mods.currency || typeof mods.currency !== "object" || Array.isArray(mods.currency)) throw new Error("Currency: {type: amount}");
++    const known = eventCurrencies();
++    want.currency = {};
++    for (const [type, amount] of Object.entries(mods.currency)) {
++      if (!/^\d+$/.test(type) || !known.has(Number(type))) throw new Error(`Currency ${type}: not an event's currency`);
++      want.currency[type] = whole(amount, 0, MAX_CURRENCY, "Event currency");
++    }
++    if (Object.keys(want.currency).length === 0) delete want.currency;
++  }
++  if (Object.keys(want).length === 0) throw new Error("nothing to change");
++  const id = await playerFor(config, mods.id);
++  const before = await change(config, id, want);
++  return { ok: true, id, changed: want, before: [before], ...(await read(config)) };
++}
++
++// Undo: each player's values exactly as `apply` said they were. Only the shape is checked (they were in the town).
++export async function put(config, list) {
++  if (!Array.isArray(list) || list.length === 0) throw new Error("nothing to put back");
++  const ids = players(config.dataDirectory);
++  const plan = [];
++  for (const p of list) {
++    if (!p || typeof p !== "object" || !ids.includes(String(p.id))) throw new Error(`there's no town for player ${p?.id}`);
++    const want = {};
++    const num = (v, what) => {
++      if (!Number.isSafeInteger(v) || v < 0) throw new Error(`${what}: not a value a town had`);
++      return v;
++    };
++    if (typeof p.donutsFile === "string" && p.donutsFile) want.donutsFile = p.donutsFile;
++    else if (p.donutsFile === null || p.donuts === null) want.donuts = null;
++    else if (p.donuts !== undefined) want.donuts = num(p.donuts, "Donuts");
++    if (p.money !== undefined) want.money = num(p.money, "Money");
++    if (p.level !== undefined) want.level = Math.max(1, num(p.level, "Level"));
++    if (p.visualLevel !== undefined) want.visualLevel = p.visualLevel === null ? null : num(p.visualLevel, "Level");
++    if (p.xp !== undefined) want.xp = num(p.xp, "XP");
++    if (p.currency !== undefined) {
++      want.addCurrency = true; // back as it was, even if it went in between
++      want.currency = {};
++      for (const [type, amount] of Object.entries(p.currency ?? {})) {
++        if (!/^\d+$/.test(type)) throw new Error(`Currency ${type}: not a type`);
++        want.currency[type] = amount === null ? null : num(amount, "Event currency");
++      }
++    }
++    plan.push([String(p.id), want]);
++  }
++  for (const [id, want] of plan) if (Object.keys(want).length) await change(config, id, want);
++  return { ok: true, ...(await read(config)) };
++}
++
++// Negative hours undo a skip: every time goes later again.
++export async function skip(config, hours, id) {
++  const h = whole(hours, -MAX_SKIP_HOURS, MAX_SKIP_HOURS, "Hours");
++  if (h === 0) throw new Error("Hours: not 0");
++  const who = await playerFor(config, id);
++  const moved = await shiftTown(config.dataDirectory, config.thumbsonsGameSaves, who, -h * 3600);
++  return { ok: true, id: who, hours: h, moved };
++}
++
++if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
++  const [command, configFile, arg, more] = process.argv.slice(2);
++  const usage = "usage: node thumbsons-mods.js read|apply|put|skip CONFIG [ARG] [ID]";
++  let result;
++  try {
++    if (!configFile) throw new Error(usage);
++    const config = JSON.parse(fs.readFileSync(configFile, "utf8"));
++    if (command === "read") result = await read(config);
++    else if (command === "apply") result = await apply(config, JSON.parse(arg ?? "{}"));
++    else if (command === "put") result = await put(config, JSON.parse(arg ?? "[]"));
++    else if (command === "skip") result = await skip(config, arg, more);
++    else throw new Error(usage);
++  } catch (e) {
++    result = { ok: false, error: e instanceof SyntaxError ? "not JSON" : e.message };
++  }
++  console.log(JSON.stringify(result));
++  process.exit(result.ok ? 0 : 1);
++}
+diff --git a/src/thumbsons-players.js b/src/thumbsons-players.js
+new file mode 100644
+index 0000000..bed8f7d
+--- /dev/null
++++ b/src/thumbsons-players.js
+@@ -0,0 +1,177 @@
++// The Thumbsons: whose town it is (GPL-3.0, like the rest of this server).
++//
++// This server answers one Mac, for one data folder. The game signs in without an EA account ("Tap to play
++// anonymously"), and it does so twice on a first start: once by itself, and once when the player taps. EA's server
++// knew the device and gave the same account both times; this one made a new account each time. So a new player's town
++// was saved under the first, the next start signed in as the second, and the town was gone from view.
++//
++//   anonymousPlayer    the account an anonymous sign-in gets: the one there is, if there is one
++//   adoptStrandedTown  the town left under the other account by a start on 1.0.x: it becomes the player's
++//   currentPlayer      whose town the game opens, asked without the server running (Import and Mods work on it)
++//   otherTown          a town the game doesn't open: a player who kept playing after 1.0.x lost sight of the first town
++//                      (an imported one too) has two, one under each account. The one with the most buildings
++//   switchTowns        the two change places, with their donuts: the game opens the other one, and nothing is lost
++//
++//   node src/thumbsons-players.js current CONFIG     {"id":"3042..."}, or {"id":""} when it isn't clear
++//   node src/thumbsons-players.js other CONFIG       {"id":"...","level","buildings","savedAt"}, or {"id":""}: none
++//   node src/thumbsons-players.js switch CONFIG      {"ok":true,"id":"<the player>",...the town the game opens now}
++import fs from "fs";
++import path from "path";
++import { fileURLToPath } from "url";
++import sqlite3 from "sqlite3";
++import { players as playersWithTowns } from "./thumbsons-save.js";
++import { prepareDonuts, scanFile } from "./thumbsons-town.js";
++
++const idPattern = /^[A-Za-z0-9_-]+$/;
++const townOf = (dataDirectory, id) => path.join(dataDirectory, String(id), `${id}.land`);
++const hasFile = (file) => fs.existsSync(file) && fs.statSync(file).size > 0;
++
++function all(db, query, values = []) {
++  return new Promise((resolve, reject) => db.all(query, values, (e, rows) => (e ? reject(e) : resolve(rows))));
++}
++
++function run(db, query, values) {
++  return new Promise((resolve, reject) => db.run(query, values, (e) => (e ? reject(e) : resolve())));
++}
++
++// The players without an EA email, newest first.
++async function anonymousPlayers(db, dataDirectory) {
++  const rows = await all(
++    db,
++    "SELECT MayhemId, UserId, UserAccessToken, UserAccessCode FROM UserData " +
++      "WHERE UserEmail IS NULL OR UserEmail = '' ORDER BY UserId DESC",
++  );
++  return rows
++    .filter((r) => idPattern.test(String(r.MayhemId)))
++    .map((r) => ({ ...r, hasTown: hasFile(townOf(dataDirectory, r.MayhemId)) }));
++}
++
++// The account for an anonymous sign-in: the newest one with a town, else the newest. Null when there's none yet.
++export async function anonymousPlayer(db, dataDirectory) {
++  const players = (await anonymousPlayers(db, dataDirectory)).filter((p) => p.UserAccessToken && p.UserAccessCode);
++  return players.find((p) => p.hasTown) ?? players[0] ?? null;
++}
++
++// The player whose town the game opens: the one an anonymous sign-in gets; else the only one with a town; else "".
++export async function currentPlayer(dataDirectory) {
++  const towns = playersWithTowns(dataDirectory);
++  const player = await withUsers(dataDirectory, sqlite3.OPEN_READONLY, (db) => anonymousPlayer(db, dataDirectory)).catch(() => null);
++  if (player && towns.includes(String(player.MayhemId))) return String(player.MayhemId);
++  return towns.length === 1 ? towns[0] : "";
++}
++
++// Runs `use` with the players' database open, and closes it. Null when there's no database.
++async function withUsers(dataDirectory, mode, use) {
++  const file = path.join(dataDirectory, "users.db");
++  if (!fs.existsSync(file)) return null;
++  const db = await new Promise((resolve, reject) => {
++    const opened = new sqlite3.Database(file, mode, (e) => (e ? reject(e) : resolve(opened)));
++  });
++  try {
++    return await use(db);
++  } finally {
++    await new Promise((resolve) => db.close(resolve));
++  }
++}
++
++// {id, level, buildings, savedAt} of the other town, or {id: ""}. Only anonymous accounts': an EA login's is its own.
++export async function otherTown(dataDirectory) {
++  const none = { id: "" };
++  const me = await currentPlayer(dataDirectory);
++  if (!me || playersWithTowns(dataDirectory).length < 2) return none;
++  const accounts = (await withUsers(dataDirectory, sqlite3.OPEN_READONLY, (db) => anonymousPlayers(db, dataDirectory)).catch(() => null)) ?? [];
++  const towns = [];
++  for (const { MayhemId, hasTown } of accounts) {
++    if (!hasTown || String(MayhemId) === me) continue;
++    const t = await scanFile(townOf(dataDirectory, MayhemId));
++    if (t.kind === "town") towns.push({ id: String(MayhemId), level: t.level, buildings: t.buildings, savedAt: t.savedAt });
++  }
++  towns.sort((a, b) => b.buildings - a.buildings || b.level - a.level);
++  return towns[0] ?? none;
++}
++
++export async function switchTowns(dataDirectory) {
++  const me = await currentPlayer(dataDirectory);
++  const other = await otherTown(dataDirectory);
++  if (!other.id) throw new Error("there's no other town");
++  const [mine, theirs] = [townOf(dataDirectory, me), townOf(dataDirectory, other.id)];
++  const [myDonuts, theirDonuts] = [mine, theirs].map((f) => f.replace(/\.land$/, ".currency"));
++  const aside = (f) => f + ".thumbsons-switch";
++  // The donuts files name their player, so each is made again for the other one, beside, before anything moves. A town
++  // without a donuts file takes over the ones there are.
++  const donuts = [];
++  if (hasFile(theirDonuts)) {
++    if (!(await prepareDonuts(theirDonuts, aside(myDonuts), me)).ok) throw new Error("the other town's donuts can't be read");
++    donuts.push(myDonuts);
++    if (hasFile(myDonuts) && (await prepareDonuts(myDonuts, aside(theirDonuts), other.id)).ok) donuts.push(theirDonuts);
++  }
++  const done = [];
++  const move = (from, to) => (fs.renameSync(from, to), done.unshift([to, from]));
++  try {
++    move(mine, aside(mine));
++    move(theirs, mine);
++    move(aside(mine), theirs);
++  } catch (e) {
++    for (const [to, from] of done) fs.renameSync(to, from);
++    for (const f of donuts) fs.rmSync(aside(f), { force: true });
++    throw e;
++  }
++  for (const f of donuts) fs.renameSync(aside(f), f);
++  await withUsers(dataDirectory, sqlite3.OPEN_READWRITE, async (db) => {
++    for (const [id, land, currency] of [[me, mine, myDonuts], [other.id, theirs, theirDonuts]])
++      await run(db, "UPDATE UserData SET LandSavePath = ?, CurrencySavePath = ? WHERE MayhemId = ?", [
++        land,
++        hasFile(currency) ? currency : null,
++        id,
++      ]);
++  });
++  return { ok: true, ...other, id: me };
++}
++
++// GET protoland, for a player with no town: when exactly one other anonymous account here has one, it's theirs, left
++// behind by the double sign-in above. The town and its donuts move to them. Returns the town's new path, or "".
++export async function adoptStrandedTown(dataDirectory, landId, db, log) {
++  try {
++    const players = await anonymousPlayers(db, dataDirectory);
++    const me = players.find((p) => String(p.MayhemId) === String(landId));
++    const others = players.filter((p) => p !== me && p.hasTown);
++    if (!me || me.hasTown || others.length !== 1) return "";
++    const from = String(others[0].MayhemId);
++    const dest = townOf(dataDirectory, landId);
++    fs.mkdirSync(path.dirname(dest), { recursive: true });
++    // The donuts first, copied: if anything fails before the town moves, nothing has changed hands.
++    const donuts = townOf(dataDirectory, from).replace(/\.land$/, ".currency");
++    const donutsDest = dest.replace(/\.land$/, ".currency");
++    // Without a town, a donuts file here can only be the empty one a start makes: the player's own replaces it.
++    const withDonuts = hasFile(donuts) && (await prepareDonuts(donuts, donutsDest, landId)).ok;
++    fs.renameSync(townOf(dataDirectory, from), dest);
++    if (withDonuts) fs.rmSync(donuts, { force: true });
++    await run(db, "UPDATE UserData SET LandSavePath = ?, CurrencySavePath = ? WHERE MayhemId = ?", [
++      dest,
++      hasFile(donutsDest) ? donutsDest : null,
++      landId,
++    ]);
++    await run(db, "UPDATE UserData SET LandSavePath = NULL, CurrencySavePath = NULL WHERE MayhemId = ?", [from]);
++    log(1, `Saves: player ${from}'s town is now player ${landId}'s: the same player, signed in twice`);
++    return dest;
++  } catch (e) {
++    log(2, "Saves: couldn't bring the player's town along: " + e.message);
++    return "";
++  }
++}
++
++if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
++  const [command, configFile] = process.argv.slice(2);
++  const ask = { current: async (d) => ({ id: await currentPlayer(d) }), other: otherTown, switch: switchTowns }[command];
++  if (!ask || !configFile) {
++    console.error("usage: node thumbsons-players.js current|other|switch CONFIG");
++    process.exit(2);
++  }
++  let answer;
++  try {
++    answer = await ask(JSON.parse(fs.readFileSync(configFile, "utf8")).dataDirectory);
++  } catch (e) {
++    answer = { ok: false, id: "", error: e.message };
++  }
++  console.log(JSON.stringify(answer));
++}
+diff --git a/src/thumbsons-save.js b/src/thumbsons-save.js
+new file mode 100644
+index 0000000..8b375ba
+--- /dev/null
++++ b/src/thumbsons-save.js
+@@ -0,0 +1,366 @@
++// The Thumbsons: a player's town and donuts on disk (GPL-3.0, like the rest of this server).
++//
++// A town lives in two places, and both must change together:
++//   - the server's copy: <dataDirectory>/<MayhemId>/<MayhemId>.land, a Data.LandMessage (TappedOut.proto)
++//   - the game's own copies: <gameSaves>/<MayhemId> and <MayhemId>B, the same message after a 12-byte header: when it
++//     was saved (seconds since 1970; B's is a second earlier), 4 zero bytes, the message's length, all little-endian.
++//     <MayhemId>Extra is that header alone, with the same time. When the game starts, it may send its own copy to the
++//     server before it asks for the town, so a change made only to the server's copy could be undone.
++// Donuts live in <dataDirectory>/<MayhemId>/<MayhemId>.currency, a Data.CurrencyData; the game asks for them at login.
++//
++// Use these only while the server isn't serving the game: the host runs them before Play, or after the game quits.
 +import fs from "fs";
 +import path from "path";
 +import protobuf from "protobufjs";
@@ -485,30 +4851,528 @@ index 0000000..3dd293e
 +
 +const here = path.dirname(fileURLToPath(import.meta.url));
 +const protoPath = path.resolve(here, "..", "TappedOut.proto");
-+export const maxTownBytes = 10 * 1024 * 1024; // the server takes town uploads up to 10 MB
-+export const importedTownName = ".imported-town.land";
 +
-+let landType = null;
-+async function landMessage() {
-+  if (!landType) landType = (await protobuf.load(protoPath)).lookupType("Data.LandMessage");
-+  return landType;
++let rootPromise = null;
++export function proto() {
++  rootPromise ??= protobuf.load(protoPath);
++  return rootPromise;
++}
++export async function landType() {
++  return (await proto()).lookupType("Data.LandMessage");
++}
++export async function currencyType() {
++  return (await proto()).lookupType("Data.CurrencyData");
 +}
 +
-+// What the app shows before importing, or why the file isn't a town.
-+export async function checkTown(bytes) {
++const LOCAL_HEADER = 12;
++
++const okId = (id) => /^[A-Za-z0-9_-]+$/.test(String(id));
++
++// The players with a town in this data folder: the folders named like their MayhemId that hold <id>.land.
++export function players(dataDirectory) {
++  if (!fs.existsSync(dataDirectory)) return [];
++  return fs
++    .readdirSync(dataDirectory)
++    .filter((id) => okId(id) && fs.existsSync(path.join(dataDirectory, id, `${id}.land`)));
++}
++
++// Every file of a player's town: [{path, local}], the server's copy first.
++export function townFiles(dataDirectory, gameSaves, id) {
++  const files = [{ path: path.join(dataDirectory, id, `${id}.land`), local: false }];
++  if (gameSaves)
++    for (const name of [id, `${id}B`]) {
++      const p = path.join(gameSaves, name);
++      if (fs.existsSync(p)) files.push({ path: p, local: true });
++    }
++  return files.filter((f) => fs.existsSync(f.path));
++}
++
++async function readTown(file) {
++  const bytes = fs.readFileSync(file.path);
++  const type = await landType();
++  if (!file.local) return { land: type.decode(bytes), header: null };
++  if (bytes.length < LOCAL_HEADER || bytes.readUInt32LE(4) !== 0)
++    throw new Error(`${path.basename(file.path)}: not the game's town file`);
++  const length = bytes.readUInt32LE(8);
++  if (length !== bytes.length - LOCAL_HEADER) throw new Error(`${path.basename(file.path)}: cut short`);
++  return { land: type.decode(bytes.subarray(LOCAL_HEADER)), header: bytes.subarray(0, LOCAL_HEADER) };
++}
++
++// Written beside, then renamed over: a file is never left half-written.
++function replaceFile(file, bytes) {
++  const temp = file + ".thumbsons-new";
++  fs.writeFileSync(temp, bytes);
++  fs.renameSync(temp, file);
++}
++
++// A header with its save time moved by `seconds`.
++function movedHeader(header, seconds) {
++  const out = Buffer.from(header);
++  if (seconds) out.writeUInt32LE(Math.max(0, out.readUInt32LE(0) + seconds), 0);
++  return out;
++}
++
++async function encodeTown(file, land, header) {
++  const type = await landType();
++  const body = Buffer.from(type.encode(land).finish());
++  if (!file.local) return body;
++  const out = Buffer.alloc(LOCAL_HEADER + body.length);
++  header.copy(out, 0, 0, 8);
++  out.writeUInt32LE(body.length, 8);
++  body.copy(out, LOCAL_HEADER);
++  return out;
++}
++
++// Reads every copy of a player's town, lets `change(land, file)` edit each, and writes them back. All are read,
++// changed and encoded first; nothing is written unless every copy could be read. `moveSaveTimes`: seconds to move the
++// game's own save times by too (its copies' headers and <id>Extra), when the town's times move; or a function of a
++// copy's path giving them for that copy (<id>Extra goes with <id>). `onlyChanged`: copies whose change returned 0 or
++// false aren't written.
++export async function changeTown(dataDirectory, gameSaves, id, change, { moveSaveTimes = 0, onlyChanged = false } = {}) {
++  const files = townFiles(dataDirectory, gameSaves, id);
++  if (files.length === 0) throw new Error(`no town for player ${id}`);
++  const read = [];
++  for (const f of files) read.push({ file: f, ...(await readTown(f)) });
++  const extraPath = gameSaves ? path.join(gameSaves, `${id}Extra`) : null;
++  const move = typeof moveSaveTimes === "function" ? moveSaveTimes : () => moveSaveTimes;
++  const results = [];
++  for (const r of read) results.push(await change(r.land, r.file));
++  let extra = null;
++  const extraMove = extraPath ? move(path.join(gameSaves, id)) : 0;
++  if (extraMove && fs.existsSync(extraPath)) {
++    extra = fs.readFileSync(extraPath);
++    if (extra.length !== LOCAL_HEADER || extra.readUInt32LE(4) !== 0) throw new Error(`${id}Extra: not the game's file`);
++  }
++  const out = [];
++  read.forEach((r, i) => (r.write = !onlyChanged || !!results[i]));
++  for (const r of read.filter((x) => x.write))
++    out.push([r.file.path, await encodeTown(r.file, r.land, r.header && movedHeader(r.header, move(r.file.path)))]);
++  for (const [file, bytes] of out) replaceFile(file, bytes);
++  if (extra) replaceFile(extraPath, movedHeader(extra, extraMove));
++  return results;
++}
++
++// A town saved later than the game's date (a backup from before the clock moved, or a town from elsewhere) would
++// wait until the game's clock caught up: each such copy is moved back so it was saved at `gameNowSeconds` (by its
++// savedTime). Copies already in the game's time aren't touched. Returns the seconds each copy was moved (0: not moved).
++export function catchUpTown(dataDirectory, gameSaves, id, gameNowSeconds, slackSeconds = 86400) {
++  const moves = new Map();
++  return changeTown(
++    dataDirectory,
++    gameSaves,
++    id,
++    (land, file) => {
++      const saved = savedTime(land);
++      const seconds = saved > gameNowSeconds + slackSeconds ? -Math.round(saved - gameNowSeconds) : 0;
++      moves.set(file.path, seconds);
++      if (seconds) shiftTimes(land, seconds);
++      return seconds;
++    },
++    { moveSaveTimes: (p) => moves.get(p) ?? 0, onlyChanged: true },
++  );
++}
++
++// The same for a plain town file on its own (the imported town waiting for a new player). Returns the seconds moved.
++export async function catchUpFile(file, gameNowSeconds, slackSeconds = 86400) {
++  const type = await landType();
++  const land = type.decode(fs.readFileSync(file));
++  const saved = savedTime(land);
++  if (!(saved > gameNowSeconds + slackSeconds)) return 0;
++  const seconds = -Math.round(saved - gameNowSeconds);
++  shiftTimes(land, seconds);
++  replaceFile(file, Buffer.from(type.encode(land).finish()));
++  return seconds;
++}
++
++// Moves every time in every copy of a player's town by `seconds`, the game's save times with them.
++export function shiftTown(dataDirectory, gameSaves, id, seconds) {
++  return changeTown(dataDirectory, gameSaves, id, (land) => shiftTimes(land, seconds), { moveSaveTimes: seconds });
++}
++
++export async function readServerTown(dataDirectory, id) {
++  return (await readTown({ path: path.join(dataDirectory, id, `${id}.land`), local: false })).land;
++}
++
++// -- Times --
++
++// A town keeps absolute times (seconds or milliseconds since 1970) in these fields of TappedOut.proto, checked against
++// real towns. Only these move: other numbers (amounts, IDs, counters, and the 2147483647-style values edited towns
++// hold) are never times, whatever their value. "ready" fields say when something will be ready, so a later time than
++// the save is normal there; the others say when something happened.
++const HAPPENED = [
++  "AdvancedVariableSet.AdvancedVariable.createdTime",
++  "TimedAttackData.timeCreated",
++  "LandMessage.FriendData.lastPlayedTime",
++  "LandMessage.InnerLandData.updateTime",
++  "LandMessage.InnerLandData.creationTime",
++  "LandMessage.InnerLandData.lastLevelUpTimeStamp",
++  "LandMessage.InnerLandData.lastSideshowBobSpawned",
++  "LandMessage.BuildingData.creationTime",
++  "LandMessage.BuildingData.updateTime",
++  "LandMessage.BuildingData.betStartTime",
++  "LandMessage.BuildingData.timeOfVandalism",
++  "LandMessage.CharacterData.updateTime",
++  "LandMessage.ConsumableData.consumedTime",
++  "LandMessage.JobData.updateTime",
++  "LandMessage.NotificationData.moveTime",
++  "LandMessage.EventCountListData.Event.updatedAt",
++  "LandMessage.ActionLimitData.time",
++  "LandMessage.SidebarData.SidebarElement.updateTime",
++  "LandMessage.TimedScriptData.creationTime",
++  "LandMessage.TimedCharacterDataSet.TimedCharacterData.timeCreated",
++  "LandMessage.BankDataSet.Deposit.depositedAt",
++  "LandMessage.SpecialEventsData.SpecialEvent.updateTime",
++  "LandMessage.QuestGroupData.dailyCompletionTime",
++  "LandMessage.GameObjectInfo.GameObject.unlockTime",
++  "LandMessage.MinigameData.updateTime",
++  "LandMessage.FriendActionCount.time",
++  "LandMessage.SavedRecommendations.time",
++  "LandMessage.DailyTaskMessage.lastViewed",
++  "LandMessage.DailyTaskMessage.lastCancel",
++  "LandMessage.DailyTaskMessage.lastTimeTaskAdded",
++  "LandMessage.DailyTaskMessage.lastTimeTaskCompleted",
++  "LandMessage.DailyTaskMessage.DailyTaskData.timeStarted",
++  "LandMessage.DailyTaskMessage.DailyTaskData.timeFinished",
++  "LandMessage.TimerData.startTime",
++  "LandMessage.DNAMessage.DNATelemetryEvent.timestamp",
++  "ProjectBoardParamSet.startedTime",
++  "ProjectBoardParamSet.dismissedTime",
++  "PowerupMessage.PowerupData.timeBeganMS",
++  "PowerupMessage.PowerupData.timePausedMS",
++];
++const READY = [
++  "TimeGateSet.TimeGate.refillTime",
++  "SpendableElement.nextTime",
++  "LandMessage.SpecialEventsData.SpecialEvent.SpecialEventPrizeDataSet.SpecialEventPrizeData.nextResetTime",
++  "LandMessage.DailyTaskMessage.DailyTaskCoolDownData.cooldownExpireTime",
++  "LandMessage.DailyTaskMessage.DailyTaskRewardCoolDownData.cooldownExpireTime",
++  "LandMessage.TimerData.endTime",
++  "LandMessage.TimerData.expiryTime",
++];
++export const TIME_FIELDS = new Set([...HAPPENED, ...READY]);
++// The game's own "last played": written at every save (the newest of a town's times, within seconds).
++const LAST_PLAYED = "LandMessage.FriendData.lastPlayedTime";
++const UPDATED = new Set(HAPPENED.filter((f) => f.endsWith(".updateTime")));
++// Event variables are numbers with names; a few hold a date (TheVaultCycle_StartDate). Only names that end like a
++// time are read as one.
++const VARIABLE = "VariableSet.Variable";
++const timeName = /(date|time|stamp)$/i;
++// Values that mean "never" or "not set", not a time.
++const NOT_A_TIME = new Set([-1, 0, 999999999, 1999999999, 2147483647, 4294967295]);
++const FIRST = Date.UTC(2000, 0, 1) / 1000; // a named time field
++const FIRST_GUESS = Date.UTC(2012, 0, 1) / 1000; // a variable that only says so by its name
++const LAST = Date.UTC(2040, 0, 1) / 1000;
++const numeric = new Set(["int64", "uint64", "sint64", "fixed64", "sfixed64", "int32", "uint32", "sint32", "double"]);
++
++const fieldNames = new Map(); // type -> its fields' names as in TIME_FIELDS
++function qualified(type, field) {
++  let names = fieldNames.get(type);
++  if (!names) {
++    const prefix = type.fullName.replace(/^\.Data\./, "");
++    names = new Map(type.fieldsArray.map((f) => [f, `${prefix}.${f.name}`]));
++    fieldNames.set(type, names);
++  }
++  return names.get(field);
++}
++function toNumber(v) {
++  if (typeof v === "number") return v;
++  if (v && typeof v === "object" && "low" in v && "high" in v) return v.high * 4294967296 + (v.low >>> 0);
++  return NaN;
++}
++function sameKind(old, n) {
++  if (typeof old === "number") return n;
++  if (protobuf.util.Long) return protobuf.util.Long.fromNumber(n, old.unsigned);
++  return { low: n | 0, high: Math.floor(n / 4294967296), unsigned: old.unsigned };
++}
++// 1 (seconds), 1000 (milliseconds), or 0: not a time.
++function unitOf(n, first) {
++  if (!Number.isFinite(n) || NOT_A_TIME.has(n) || NOT_A_TIME.has(n / 1000)) return 0;
++  if (n >= first && n < LAST) return 1;
++  if (n >= first * 1000 && n < LAST * 1000) return 1000;
++  return 0;
++}
++
++// Calls visit(value, unit, setter, name) for every time in a decoded message (unit: 1 for seconds, 1000 for ms;
++// name: the field, as in TIME_FIELDS).
++function eachTime(message, visit) {
++  const type = message?.$type;
++  if (!type) return;
++  for (const field of type.fieldsArray) {
++    const value = message[field.name];
++    if (value === undefined || value === null) continue;
++    if (field.resolvedType && field.resolvedType instanceof protobuf.Type) {
++      if (field.repeated) for (const m of value) eachTime(m, visit);
++      else eachTime(value, visit);
++      continue;
++    }
++    if (!numeric.has(field.type)) continue;
++    const name = qualified(type, field);
++    let first = FIRST;
++    if (!TIME_FIELDS.has(name)) {
++      if (!name.startsWith(VARIABLE + ".") || field.name === "name" || !timeName.test(String(message.name ?? ""))) continue;
++      first = FIRST_GUESS;
++    }
++    const one = (v, set) => {
++      const n = toNumber(v);
++      const unit = unitOf(n, first);
++      if (unit) visit(n, unit, (x) => set(sameKind(v, x)), name);
++    };
++    if (field.repeated) value.forEach((v, i) => one(v, (x) => (value[i] = x)));
++    else one(value, (x) => (message[field.name] = x));
++  }
++}
++
++// Moves every time in a town by `seconds` (negative: earlier). Returns how many times moved.
++export function shiftTimes(land, seconds) {
++  let moved = 0;
++  eachTime(land, (n, unit, set) => {
++    set(Math.round(n + seconds * unit));
++    moved++;
++  });
++  return moved;
++}
++
++// When the town was last saved, in seconds (0 if it doesn't say): the game's "last played", else its newest update.
++// (InnerLandData.updateTime isn't it: the game keeps the town's creation time there.)
++export function savedTime(land) {
++  let last = 0;
++  let updated = 0;
++  eachTime(land, (n, unit, set, name) => {
++    if (name === LAST_PLAYED) last = Math.max(last, n / unit);
++    else if (UPDATED.has(name)) updated = Math.max(updated, n / unit);
++  });
++  return Math.round(last || updated);
++}
++
++// -- Donuts --
++
++export function currencyPath(dataDirectory, id) {
++  return path.join(dataDirectory, id, `${id}.currency`);
++}
++
++export async function readDonuts(dataDirectory, id) {
++  const p = currencyPath(dataDirectory, id);
++  if (!fs.existsSync(p)) return null;
++  const type = await currencyType();
++  const c = type.decode(fs.readFileSync(p));
++  return toNumber(c.vcBalance ?? 0);
++}
++
++// Sets the balance, the way the server's own dashboard does (it counts them as awarded, not bought).
++export async function writeDonuts(dataDirectory, id, donuts) {
++  const type = await currencyType();
++  const p = currencyPath(dataDirectory, id);
++  const old = fs.existsSync(p) ? type.decode(fs.readFileSync(p)) : null;
++  const message = type.create({
++    id,
++    vcTotalPurchased: old?.vcTotalPurchased ?? 0,
++    vcTotalAwarded: donuts,
++    vcBalance: donuts,
++    createdAt: old?.createdAt ?? 1715911362, // what the server gives a new player
++    updatedAt: Date.now(), // milliseconds, as the server writes it
++  });
++  fs.mkdirSync(path.dirname(p), { recursive: true });
++  const temp = p + ".thumbsons-new";
++  fs.writeFileSync(temp, type.encode(message).finish());
++  fs.renameSync(temp, p);
++}
++
++// The player had no donuts file (the server gives a new player its default the first time the game asks): Undo of a
++// mod that made one takes it away again.
++export function removeDonuts(dataDirectory, id) {
++  fs.rmSync(currencyPath(dataDirectory, id), { force: true });
++}
++
++// The donuts file as it is (base64), and back exactly so (Undo: its totals and times too). null: there's none.
++export function donutsFileBytes(dataDirectory, id) {
++  const p = currencyPath(dataDirectory, id);
++  return fs.existsSync(p) ? fs.readFileSync(p).toString("base64") : null;
++}
++export async function putDonutsFile(dataDirectory, id, base64) {
++  const bytes = Buffer.from(base64, "base64");
++  const type = await currencyType();
++  if (bytes.length === 0 || bytes.length > 4096) throw new Error("not a donuts file");
++  type.decode(bytes); // throws if it isn't one
++  const p = currencyPath(dataDirectory, id);
++  fs.mkdirSync(path.dirname(p), { recursive: true });
++  const temp = p + ".thumbsons-new";
++  fs.writeFileSync(temp, bytes);
++  fs.renameSync(temp, p);
++}
+diff --git a/src/thumbsons-town.js b/src/thumbsons-town.js
+new file mode 100644
+index 0000000..7354592
+--- /dev/null
++++ b/src/thumbsons-town.js
+@@ -0,0 +1,236 @@
++// The Thumbsons: importing a town (GPL-3.0, like the rest of this server).
++//
++// A town is one protobuf message, Data.LandMessage in TappedOut.proto. Towns come in these forms:
++//   - plain: this server's <MayhemId>/<MayhemId>.land, EA's own answer to GET protoland, tjac/tsto_server's
++//     towns/<name>, TeamTSTO's mytown.pb, the Town Archive's .pb files;
++//   - the game's own copy (<data>/files/save/<MayhemId>), and teamtsto.org's backups: a 12-byte header (when it was
++//     saved, 4 zero bytes, the town's length), then the town;
++//   - either of these, gzipped.
++// Donuts come in a Data.CurrencyData message (<MayhemId>.currency), plain or with the same header.
++//
++//   node src/thumbsons-town.js check FILE             {"ok":true,"level":12,"buildings":340,...} or {"ok":false,"error"}
++//   node src/thumbsons-town.js scan FILE...           one line of JSON per file: a town, donuts, or neither
++//   node src/thumbsons-town.js prepare SRC DEST       the town in SRC, written to DEST as a plain town
++//   node src/thumbsons-town.js donuts SRC DEST [ID]   the donuts in SRC, written to DEST as a plain donuts file
++//
++// When the player has no town yet, the app leaves the town at <dataDirectory>/.imported-town.land, and its donuts at
++// .imported-town.currency. The first time the game asks for its town (GET protoland) or its donuts (GET
++// protocurrency), the server moves them into place (adoptImportedTown, adoptImportedCurrency). The town's "id" is the
++// player's own once served: the GET handler sets it, so a town from another account works too. Until then, each start
++// brings the waiting town to the game's date (thumbsons-events.js).
++import fs from "fs";
++import path from "path";
++import zlib from "zlib";
++import { fileURLToPath } from "url";
++import { currencyType, landType, savedTime } from "./thumbsons-save.js";
++
++export const maxTownBytes = 10 * 1024 * 1024; // the server takes town uploads up to 10 MB
++export const importedTownName = ".imported-town.land";
++export const importedDonutsName = ".imported-town.currency";
++const HEADER = 12;
++const MAX_DONUTS = 2000000000;
++
++const notATown = { ok: false, error: "It isn't a Tapped Out town." };
++
++// The ways to read `bytes`, most likely first: [{body, format}].
++function readings(bytes, gzipped = false) {
++  if (!gzipped && bytes.length > 2 && bytes[0] === 0x1f && bytes[1] === 0x8b) {
++    let inner;
++    try {
++      inner = zlib.gunzipSync(bytes, { maxOutputLength: maxTownBytes });
++    } catch {
++      return []; // not gzip after all, or more than 10 MB inside
++    }
++    return readings(inner, true).map((r) => ({ ...r, format: "gzip, " + r.format }));
++  }
++  const header = bytes.length >= HEADER && bytes.readUInt32LE(4) === 0;
++  if (header && bytes.readUInt32LE(8) === bytes.length - HEADER)
++    return [{ body: bytes.subarray(HEADER), format: "the game's own copy" }];
++  const plain = { body: bytes, format: "plain" };
++  // A header whose length doesn't match (a copy cut or padded): tjac/tsto_server reads these from byte 12 too. That
++  // reading comes first: the header's own bytes can pass for the start of a town, depending on when it was saved.
++  return header && bytes.length > HEADER ? [{ body: bytes.subarray(HEADER), format: "the game's own copy" }, plain] : [plain];
++}
++
++// The town in `bytes`: {ok, body, land, format, level, buildings, savedAt, name} or {ok: false, error}.
++// `body` is the town as the server keeps it (the original bytes, without header or gzip).
++export async function readTownBytes(bytes) {
 +  if (!bytes || bytes.length === 0) return { ok: false, error: "The file is empty." };
 +  if (bytes.length > maxTownBytes) return { ok: false, error: "The file is too big to be a town." };
-+  let land;
-+  try {
-+    land = (await landMessage()).decode(bytes);
-+  } catch (e) {
-+    return { ok: false, error: "It isn't a Tapped Out town." };
++  const type = await landType();
++  for (const { body, format } of readings(Buffer.from(bytes))) {
++    let land;
++    try {
++      land = type.decode(body);
++    } catch {
++      continue;
++    }
++    const level = land.userData?.level ?? 0;
++    const buildings = land.buildingData?.length ?? 0;
++    if (!land.userData || level < 1 || (buildings === 0 && !land.innerLandData)) continue;
++    return {
++      ok: true,
++      body,
++      land,
++      format,
++      level,
++      buildings,
++      savedAt: savedTime(land), // seconds since 1970, 0 if the town doesn't say
++      name: String(land.friendData?.name ?? ""),
++    };
 +  }
-+  const level = land.userData?.level ?? 0;
-+  const buildings = land.buildingData?.length ?? 0;
-+  if (!land.userData || level < 1 || (buildings === 0 && !land.innerLandData))
-+    return { ok: false, error: "It isn't a Tapped Out town." };
-+  return { ok: true, level, buildings };
++  return notATown;
++}
++
++// The donuts in `bytes`: {ok, donuts, message, format} or {ok: false}. A town is never donuts.
++export async function readDonutsBytes(bytes) {
++  if (!bytes || bytes.length === 0 || bytes.length > 4096) return { ok: false };
++  const type = await currencyType();
++  for (const { body, format } of readings(Buffer.from(bytes))) {
++    let c;
++    try {
++      c = type.decode(body);
++    } catch {
++      continue;
++    }
++    const has = (k) => Object.prototype.hasOwnProperty.call(c, k);
++    // A donuts file says how many there are, and whose or since when.
++    if (!has("vcBalance") || !(has("id") || has("createdAt") || has("updatedAt") || has("vcTotalAwarded"))) continue;
++    const donuts = Number(c.vcBalance);
++    if (!Number.isInteger(donuts) || donuts < 0 || donuts > MAX_DONUTS) continue;
++    return { ok: true, donuts, message: c, format };
++  }
++  return { ok: false };
++}
++
++// What the app shows before importing, or why the file isn't a town. (`bytes` may be {length} for a file too big to read.)
++export async function checkTown(bytes) {
++  const t = await readTownBytes(bytes);
++  if (!t.ok) return t;
++  return { ok: true, level: t.level, buildings: t.buildings, format: t.format, savedAt: t.savedAt, name: t.name };
++}
++
++// One file, for the app's import: a town, donuts, or neither.
++export async function scanFile(file) {
++  let size;
++  try {
++    const st = fs.statSync(file);
++    if (!st.isFile()) return { file, kind: null, error: "not a file" };
++    size = st.size;
++  } catch {
++    return { file, kind: null, error: "Can't read the file." };
++  }
++  if (size > maxTownBytes) return { file, kind: null, error: "The file is too big to be a town." };
++  let bytes;
++  try {
++    bytes = fs.readFileSync(file);
++  } catch {
++    return { file, kind: null, error: "Can't read the file." };
++  }
++  const t = await readTownBytes(bytes);
++  if (t.ok)
++    return { file, kind: "town", level: t.level, buildings: t.buildings, format: t.format, savedAt: t.savedAt, name: t.name };
++  const d = await readDonutsBytes(bytes);
++  if (d.ok) return { file, kind: "donuts", donuts: d.donuts, format: d.format };
++  return { file, kind: null, error: t.error };
++}
++
++// Written beside, then renamed over: never half-written.
++function writeWhole(dest, bytes) {
++  fs.mkdirSync(path.dirname(dest), { recursive: true });
++  const temp = dest + ".thumbsons-new";
++  fs.writeFileSync(temp, bytes);
++  fs.renameSync(temp, dest);
++}
++
++// The town in `src`, as a plain town at `dest` (the bytes of the town itself, as they were).
++export async function prepareTown(src, dest) {
++  const t = await readTownBytes(fs.readFileSync(src));
++  if (!t.ok) return t;
++  writeWhole(dest, t.body);
++  return { ok: true, level: t.level, buildings: t.buildings, format: t.format, savedAt: t.savedAt, name: t.name };
++}
++
++// The donuts in `src`, as a plain donuts file at `dest`, made the player's (`id`) when given.
++export async function prepareDonuts(src, dest, id) {
++  const d = await readDonutsBytes(fs.readFileSync(src));
++  if (!d.ok) return { ok: false, error: "It isn't a donuts file." };
++  const type = await currencyType();
++  const message = type.create({
++    id: id ? String(id) : String(d.message.id ?? ""),
++    vcTotalPurchased: Number(d.message.vcTotalPurchased ?? 0),
++    vcTotalAwarded: Number(d.message.vcTotalAwarded ?? d.donuts),
++    vcBalance: d.donuts,
++    createdAt: d.message.createdAt ?? 1715911362,
++    updatedAt: Date.now(),
++  });
++  writeWhole(dest, type.encode(message).finish());
++  return { ok: true, donuts: d.donuts };
 +}
 +
 +// GET protoland, for a player with no town of their own: an imported town waiting in the data folder becomes theirs.
@@ -533,16 +5397,44 @@ index 0000000..3dd293e
 +  );
 +}
 +
++// GET protocurrency, for a player with no donuts file yet: the donuts imported with a town become theirs. Returns true
++// when they were put at `savePath`.
++export async function adoptImportedCurrency(dataDirectory, landId, savePath, log) {
++  const waiting = path.join(dataDirectory, importedDonutsName);
++  if (!/^[A-Za-z0-9_-]+$/.test(String(landId)) || !fs.existsSync(waiting)) return false;
++  if (fs.existsSync(savePath) && fs.statSync(savePath).size > 0) return false;
++  try {
++    const r = await prepareDonuts(waiting, savePath, landId);
++    if (!r.ok) throw new Error(r.error);
++    fs.rmSync(waiting, { force: true });
++    log(1, `Saves: the ${r.donuts} donuts imported with the town are now player ${landId}'s`);
++    return true;
++  } catch (e) {
++    log(2, "Saves: couldn't put the imported donuts in place: " + e.message);
++    return false;
++  }
++}
++
 +if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-+  const [command, file] = process.argv.slice(2);
-+  if (command !== "check" || !file) {
-+    console.error("usage: node thumbsons-town.js check FILE");
-+    process.exit(2);
++  const [command, ...args] = process.argv.slice(2);
++  const usage = "usage: node thumbsons-town.js check FILE | scan FILE... | prepare SRC DEST | donuts SRC DEST [ID]";
++  if (command === "scan" && args.length > 0) {
++    for (const f of args) console.log(JSON.stringify(await scanFile(f)));
++    process.exit(0);
 +  }
 +  let result;
 +  try {
-+    const size = fs.statSync(file).size;
-+    result = size > maxTownBytes ? await checkTown({ length: size }) : await checkTown(fs.readFileSync(file));
++    if (command === "check" && args.length === 1) {
++      const size = fs.statSync(args[0]).size;
++      result = await (size > maxTownBytes ? checkTown({ length: size }) : checkTown(fs.readFileSync(args[0])));
++    } else if (command === "prepare" && args.length === 2) {
++      result = await prepareTown(args[0], args[1]);
++    } else if (command === "donuts" && (args.length === 2 || args.length === 3)) {
++      result = await prepareDonuts(args[0], args[1], args[2]);
++    } else {
++      console.error(usage);
++      process.exit(2);
++    }
 +  } catch (e) {
 +    result = { ok: false, error: "Can't read the file." };
 +  }

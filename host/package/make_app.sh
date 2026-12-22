@@ -69,6 +69,7 @@ rsync -a --exclude .git --exclude .gitignore --exclude latest.log --exclude /dlc
 echo "server: $(du -sh "$SERVER" | cut -f1)"
 # The app's own node runs the app's own server against a stand-in content server: nothing leaves this Mac.
 THUMBSONS_SERVER_DIR="$SERVER" "$APP/Contents/Helpers/node" --test "$ROOT/host/tests/server_content.test.mjs" \
+    "$ROOT/host/tests/server_events.test.mjs" "$ROOT/host/tests/town_formats.test.mjs" \
     > "$OUT/server-test.log" 2>&1 || { tail -30 "$OUT/server-test.log" >&2; echo "error: the bundled server failed its tests" >&2; exit 1; }
 echo "server tests: $(grep -E '^# pass' "$OUT/server-test.log" | cut -c3-)"
 

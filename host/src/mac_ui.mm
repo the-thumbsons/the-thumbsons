@@ -688,6 +688,7 @@ std::string MacUI::checkAboutWindow() {
 
 #include "host_paths.h"
 #include <log.h>
+#include "language.h"
 #include "manage.h"
 #include "saves.h"
 #include "settings.h"
@@ -1076,22 +1077,104 @@ int g_lastImport = -1;  // for tests: what the last import came to
 int importTownAsk(NSWindow* over, const std::string& path, bool now) {
     return g_lastImport = importTownAnswer(over, path, now);
 }
+std::string withCommas(long long n) {
+    std::string d = std::to_string(n < 0 ? -n : n), out;
+    for(size_t i = 0; i < d.size(); i++) {
+        if(i && (d.size() - i) % 3 == 0)
+            out += ',';
+        out += d[i];
+    }
+    return (n < 0 ? "-" : "") + out;
+}
+
+// Several towns in what the player chose (a backup folder holds friends' towns too): which one. -1: none.
+int chooseTown(NSWindow* over, const Manage::TownFile& town) {
+    auto line = [](const Manage::TownFile::Choice& c) {
+        std::string s = c.name + "  ·  level " + std::to_string(c.level) + ", " + withCommas(c.buildings) + " buildings";
+        if(c.savedAt > 0) {
+            char day[32];
+            time_t t = (time_t)c.savedAt;
+            struct tm tmv;
+            localtime_r(&t, &tmv);
+            strftime(day, sizeof(day), "%-d %b %Y", &tmv);
+            s += ", saved " + std::string(day);
+        }
+        return s;
+    };
+    if(g_autoConfirm) {
+        const char* want = getenv("THUMBSONS_TEST_TOWN_CHOICE");
+        for(size_t i = 0; i < town.choices.size(); i++)
+            if(want && town.choices[i].name == want) {
+                Log::info("Thumbsons", "Test: chose the town %s", line(town.choices[i]).c_str());
+                return (int)i;
+            }
+        Log::info("Thumbsons", "Test: chose no town of %zu", town.choices.size());
+        return -1;
+    }
+    NSAlert* a = [[NSAlert alloc] init];
+    a.messageText = ns("There are " + std::to_string(town.choices.size()) + " towns in " +
+                       str(ns(town.from).lastPathComponent));
+    a.informativeText = @"Choose the one to import.";
+    NSPopUpButton* list = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(0, 0, 460, 26) pullsDown:NO];
+    for(auto& c : town.choices)
+        [list addItemWithTitle:ns(line(c))];
+    a.accessoryView = list;
+    [a addButtonWithTitle:@"Choose"];
+    [a addButtonWithTitle:@"Cancel"];
+    (void)over;
+    if([a runModal] != NSAlertFirstButtonReturn)
+        return -1;
+    return (int)list.indexOfSelectedItem;
+}
+
 int importTownAnswer(NSWindow* over, const std::string& path, bool now) {
     Manage::TownFile town;
     std::string error;
     if(!Manage::findTown(path, town, error)) {
-        Log::info("Thumbsons", "Import: not a town: %s", error.c_str());
-        if(!g_autoConfirm)
-            MacUI::alert("This isn't a town", error, {"OK"});
-        return 0;
+        int pick = town.choices.empty() ? -1 : chooseTown(over, town);
+        if(pick < 0 && !town.choices.empty())
+            return 0;
+        std::string chosen = pick < 0 ? "" : town.choices[pick].name;  // a copy: findTown starts by clearing `town`
+        if(pick < 0 || !Manage::findTown(path, town, error, chosen)) {
+            Log::info("Thumbsons", "Import: not a town: %s", error.c_str());
+            if(!g_autoConfirm)
+                MacUI::alert("This isn't a town", error, {"OK"});
+            return 0;
+        }
     }
-    std::string title = "Import this town (level " + std::to_string(town.level) + ")?";
-    std::string kept = "Your town as it is now is kept as a backup. Donuts and money stay as they are.";
-    if(!confirm(over, title, now ? kept : "The Thumbsons quits, then puts it in place of your town. " + kept,
-                now ? "Import" : "Quit and Import")) {
-        Manage::forgetTown();
-        return 0;
+    std::string title = "Import this town (level " + std::to_string(town.level) + ", " + withCommas(town.buildings) +
+                        " buildings" + (town.savedOn.empty() ? "" : ", saved " + town.savedOn) + ")?";
+    std::string kept = std::string("It brings its own money and level") +
+                       (town.donuts < 0 ? "; your donuts stay as they are" : "") +
+                       ". Your town as it is now is kept as a backup.";
+    std::string message = now ? kept : "The Thumbsons quits, then puts it in place of your town. " + kept;
+    std::string yes = now ? "Import" : "Quit and Import";
+    bool donuts = town.donuts >= 0;
+    if(g_autoConfirm) {
+        const char* d = getenv("THUMBSONS_TEST_IMPORT_DONUTS");
+        donuts = donuts && !(d && std::string(d) == "0");
+        Log::info("Thumbsons", "Test: answered \"%s\" to \"%s\"%s", yes.c_str(), title.c_str(),
+                  town.donuts < 0 ? "" : donuts ? " (with its donuts)" : " (without its donuts)");
+    } else {
+        NSAlert* a = [[NSAlert alloc] init];
+        a.messageText = ns(title);
+        a.informativeText = ns(message);
+        [a addButtonWithTitle:ns(yes)];
+        [a addButtonWithTitle:@"Cancel"];
+        if(town.donuts >= 0) {
+            a.showsSuppressionButton = YES;
+            a.suppressionButton.title = ns("Also bring its " + withCommas(town.donuts) + " donuts");
+            a.suppressionButton.state = NSControlStateValueOn;
+        }
+        (void)over;
+        if([a runModal] != NSAlertFirstButtonReturn) {
+            Manage::forgetTown();
+            return 0;
+        }
+        donuts = town.donuts >= 0 && a.suppressionButton.state == NSControlStateValueOn;
     }
+    if(!donuts)
+        Manage::forgetDonuts();
     if(!now) {
         Manage::request({Manage::Pending::IMPORT_TOWN, ""});
         return 2;
@@ -1103,7 +1186,8 @@ int importTownAnswer(NSWindow* over, const std::string& path, bool now) {
             MacUI::alert("The town wasn't imported", error, {"OK"});
         return 0;
     }
-    Log::info("Thumbsons", "Import: imported a town (level %d, %d buildings)%s", town.level, town.buildings,
+    Log::info("Thumbsons", "Import: imported %s (level %d, %d buildings, %s)%s%s", town.name.c_str(), town.level,
+              town.buildings, town.format.c_str(), donuts ? ", with its donuts" : "",
               waiting ? "; it becomes the town on the first session" : "");
     return 1;
 }
@@ -1118,8 +1202,11 @@ void settingsFromLauncher(ThumbsonsPanel* p) {
     g_manageFromLauncher = false;
     if(!shown.empty())
         Log::info("Thumbsons", "Manage window showed: %s", shown.c_str());
-    if(std::string done = Manage::runRequested(); !done.empty())
+    std::string failed, why;
+    if(std::string done = Manage::runRequested(failed, why); !done.empty())
         Log::info("Thumbsons", "Launcher: %s", done.c_str());
+    if(!failed.empty())
+        MacUI::alert(failed, why, {"OK"});
     g_settingsRuns++;
     if(Setup::missing().empty()) {
         [p call:@"refresh" args:A(manageState())];
@@ -1151,7 +1238,8 @@ ThumbsonsPanel* launcherPanel(bool offscreen, bool setUp) {
     };
     if(!setUp)
         p.web.onDrop = ^(NSArray<NSString*>* paths) {
-          if(paths.count == 1 && [paths[0].pathExtension.lowercaseString isEqualToString:@"land"]) {
+          NSString* ext = paths.count == 1 ? paths[0].pathExtension.lowercaseString : @"";
+          if([ext isEqualToString:@"land"] || [ext isEqualToString:@"pb"]) {
               [weak call:@"failed" args:A("That's a town. Add your game first, then drop your town here.")];
               return;
           }
@@ -1202,6 +1290,9 @@ ThumbsonsPanel* launcherPanel(bool offscreen, bool setUp) {
           deleteGameFromLauncher(panel);
       } else if(what == "settings" && !panel.busy) {
           settingsFromLauncher(panel);
+      } else if(what == "mods" && !panel.busy) {
+          MacUI::showMods(false);
+          [panel call:@"refresh" args:A(manageState())];
       }
     };
     return p;
@@ -1216,16 +1307,32 @@ std::string setupSummary() {
         return "Set up by hand, before The Thumbsons could set itself up.";
     std::string from = j.value("from", "a copy"), when = j.value("setUp", "");
     std::string text = "Set up from " + std::string(from == "APK" ? "an APK" : from);
-    // setUp is UTC; the date shown is this Mac's.
-    if(NSDate* d = [[[NSISO8601DateFormatter alloc] init] dateFromString:ns(when)])
-        text += std::string(" on ") + [NSDateFormatter localizedStringFromDate:d
-                                                                  dateStyle:NSDateFormatterMediumStyle
-                                                                  timeStyle:NSDateFormatterNoStyle]
-                                             .UTF8String;
+    // setUp is UTC; the day shown is this Mac's, written in English like the rest of the text (not "21 dic 2026").
+    if(NSDate* d = [[[NSISO8601DateFormatter alloc] init] dateFromString:ns(when)]) {
+        NSDateFormatter* f = [[NSDateFormatter alloc] init];
+        f.locale = [NSLocale localeWithLocaleIdentifier:@"en_GB"];
+        f.dateFormat = @"d MMM yyyy";
+        text += std::string(" on ") + [f stringFromDate:d].UTF8String;
+    }
     text += ".";
     if(j.value("exactTestedFile", false))
         text += " It's exactly the file The Thumbsons was tested with.";
     return text;
+}
+
+// Welcome back's Event line: what the next start plays, and how it was chosen ("Christmas 2023 · Automatic").
+std::string eventLine() {
+    std::string json, error;
+    if(!Manage::eventsToday(json, error))
+        return "";
+    nlohmann::json t = nlohmann::json::parse(json, nullptr, false);
+    std::string mode = t.value("mode", std::string("auto"));
+    std::string how = mode == "off" ? "Off" : mode == "pinned" ? (t.value("repeat", false) ? "Repeating" : "Chosen")
+                    : mode == "date" ? "Your date" : "Automatic";
+    if(mode == "off")
+        return "Off";
+    return (t["event"].is_object() ? t["event"].value("name", std::string("An event")) : std::string("None today")) +
+           " · " + how;
 }
 
 nlohmann::json manageState() {
@@ -1233,12 +1340,26 @@ nlohmann::json manageState() {
     for(auto& b : Manage::backups())
         backups.push_back({{"name", b.name}, {"bytes", b.bytes}});
     Manage::Content c = Manage::content();
+    Manage::OtherTown other;
+    nlohmann::json otherTown;
+    if(Manage::otherTown(other))
+        otherTown = {{"level", other.level}, {"buildings", other.buildings}, {"savedOn", other.savedOn}};
+    nlohmann::json languages = nlohmann::json::array();
+    std::string macs = Language::macs(), macsName;
+    for(auto& e : Language::all()) {
+        languages.push_back({{"code", e.code}, {"name", e.name}});
+        if(macs == e.code)
+            macsName = e.name;
+    }
     return {{"backups", backups},
+            {"otherTown", otherTown},
+            {"language", {{"choice", Language::choice()}, {"macs", macsName}, {"all", languages}}},
             {"content",
              {{"folder", shortPath(c.folder)}, {"packages", c.packages}, {"bytes", c.bytes},
               {"downloads", Settings::contentDownloads()}, {"firstSession", Settings::contentDownloadsForFirstSession()}}},
             {"setup", setupSummary()},
-            {"gameFile", {{"bytes", Manage::gameFile().bytes}}}};
+            {"gameFile", {{"bytes", Manage::gameFile().bytes}}},
+            {"event", eventLine()}};
 }
 
 std::string backupWhen(const std::string& name) {
@@ -1277,12 +1398,22 @@ ThumbsonsPanel* managePanel(bool offscreen) {
               Manage::request({Manage::Pending::RESTORE, name});
               [panel finish:2];
           }
+      } else if(what == "switch") {
+          bool now = g_manageFromLauncher;
+          if(confirm(panel.window, "Switch to your other town?",
+                     std::string(now ? "" : "The Thumbsons quits, then switches. ") +
+                         "The two towns change places, with their donuts, so you can switch back here. Your town as it is "
+                         "now is also kept as a backup.",
+                     now ? "Switch" : "Quit and Switch")) {
+              Manage::request({Manage::Pending::SWITCH_TOWN, ""});
+              [panel finish:2];
+          }
       } else if(what == "import") {
           NSOpenPanel* open = [NSOpenPanel openPanel];
           open.canChooseFiles = YES;
           open.canChooseDirectories = YES;
           open.allowsMultipleSelection = NO;
-          open.message = @"Choose a town: a .land file, or a zip or folder with one in it";
+          open.message = @"Choose a town: its file (.land, .pb, or a backup's town file), or a zip, 7z or folder with it";
           open.prompt = @"Import";
           [open beginSheetModalForWindow:panel.window
                        completionHandler:^(NSModalResponse r) {
@@ -1299,6 +1430,9 @@ ThumbsonsPanel* managePanel(bool offscreen) {
       } else if(what == "downloads") {
           bool on = [m[@"on"] respondsToSelector:@selector(boolValue)] && [m[@"on"] boolValue];
           Settings::setContentDownloads(on, error);
+          [panel call:@"render" args:A(manageState())];
+      } else if(what == "language") {
+          Language::choose(str(m[@"code"]), error);
           [panel call:@"render" args:A(manageState())];
       } else if(what == "check") {
           dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
@@ -1344,6 +1478,112 @@ ThumbsonsPanel* managePanel(bool offscreen) {
     return p;
 }
 
+// --- Mods
+
+// An object from the page (an NSDictionary of numbers and strings) as JSON.
+nlohmann::json jsonOf(id v) {
+    if(!v || ![NSJSONSerialization isValidJSONObject:@[ v ]])
+        return nlohmann::json();
+    NSData* d = [NSJSONSerialization dataWithJSONObject:@[ v ] options:0 error:nil];
+    nlohmann::json arr = nlohmann::json::parse(std::string((const char*)d.bytes, d.length), nullptr, false);
+    return arr.is_array() && !arr.empty() ? arr[0] : nlohmann::json();
+}
+
+nlohmann::json modsState(bool inGame) {
+    nlohmann::json s = {{"inGame", inGame}};
+    std::string json, error;
+    if(Manage::eventsList(json, error))
+        s["calendar"] = nlohmann::json::parse(json, nullptr, false);
+    if(Manage::eventsToday(json, error))
+        s["today"] = nlohmann::json::parse(json, nullptr, false);
+    Settings::Events ev = Settings::events();
+    s["events"] = {{"mode", ev.mode}, {"pinned", ev.pinned}, {"repeat", ev.repeat}, {"date", ev.date},
+                   {"seasonsOff", ev.seasonsOff}, {"story", ev.story}};
+    // Read only: while the game runs these are the town as last saved.
+    if(Manage::readMods(json, error)) {
+        nlohmann::json r = nlohmann::json::parse(json, nullptr, false);
+        if(r.is_object())
+            s["players"] = r["players"];
+    }
+    s["undo"] = Manage::undoableMod();
+    return s;
+}
+
+// Mods. `inGame`: over the running game, so changes are gathered and Apply and Restart quits to make them
+// (Manage::Pending::MODS); from the launcher, nothing is running and they happen at once.
+ThumbsonsPanel* modsPanel(bool offscreen, bool inGame) {
+    ThumbsonsPanel* p = makePanel("Mods", UiPages::kModsBody, NSMakeSize(1000, 640), offscreen);
+    __weak ThumbsonsPanel* weak = p;
+    p.onMessage = ^(NSDictionary* m) {
+      ThumbsonsPanel* panel = weak;
+      std::string what = str(m[@"do"]), summary, error;
+      auto answer = [&](bool ok) {
+          Log::info("Thumbsons", "Mods: %s", ok ? summary.c_str() : error.c_str());
+          [panel call:@"render" args:A(modsState(inGame))];
+          [panel call:@"result" args:A(ok ? summary : error, ok)];
+      };
+      if(what == "event") {
+          answer(Manage::setEvent(str(m[@"choice"]), summary, error));
+      } else if(what == "season") {
+          bool on = [m[@"on"] respondsToSelector:@selector(boolValue)] && [m[@"on"] boolValue];
+          answer(Manage::setEventSeason(str(m[@"name"]), on, summary, error));
+      } else if(what == "apply" && !inGame) {
+          Manage::ModBatch b;
+          b.player = str(m[@"player"]);
+          nlohmann::json mods = jsonOf(m[@"mods"]);
+          b.changes = mods.is_object() ? mods.dump() : "";
+          answer(Manage::applyMods(b, summary, error));
+      } else if(what == "skip" && !inGame) {
+          Manage::ModBatch b;
+          b.player = str(m[@"player"]);
+          b.skipHours = [m[@"hours"] respondsToSelector:@selector(intValue)] ? [m[@"hours"] intValue] : 0;
+          if(b.skipHours < 1) {
+              error = "Skip ahead takes 1 to 720 hours.";
+              answer(false);
+          } else {
+              answer(Manage::applyMods(b, summary, error));
+          }
+      } else if(what == "undo" && !inGame) {
+          answer(Manage::undoMod(summary, error));
+      } else if(what == "restart" && inGame) {
+          nlohmann::json q = jsonOf(m[@"queue"]);
+          if(!q.is_object())
+              q = nlohmann::json::object();
+          // Event settings first (they're read at the next start): the choice, Repeat, Automatic's switches.
+          bool ok = !(q.contains("event") && q["event"].is_string()) || Manage::setEvent(q["event"].get<std::string>(), summary, error);
+          if(ok && q.contains("repeat") && q["repeat"].is_boolean())
+              ok = Manage::setEvent(q["repeat"].get<bool>() ? "repeat:on" : "repeat:off", summary, error);
+          if(ok && q.contains("seasons") && q["seasons"].is_object())
+              for(auto& [k, v] : q["seasons"].items())
+                  if(ok && v.is_boolean())
+                      ok = Manage::setEventSeason(k, v.get<bool>(), summary, error);
+          if(!ok) {
+              answer(false);
+              return;
+          }
+          Manage::Pending pending;
+          pending.kind = Manage::Pending::MODS;
+          pending.reopen = true;
+          if(q.contains("mods") && q["mods"].is_object())
+              pending.mods = q["mods"].dump();
+          if(q.contains("skip") && q["skip"].is_number_integer())
+              pending.skipHours = std::clamp(q["skip"].get<int>(), 0, 24 * 30);
+          if(q.contains("undo") && q["undo"].is_boolean())
+              pending.undo = q["undo"].get<bool>();
+          if(q.contains("player") && q["player"].is_string())
+              pending.player = q["player"].get<std::string>();
+          Manage::request(pending);
+          Log::info("Thumbsons", "Mods: apply and restart (%s)", q.dump().c_str());
+          [panel finish:2];
+      } else if(what == "close") {
+          [panel finish:0];
+      }
+    };
+    return p;
+}
+
+std::atomic<bool> g_modsRequested{false};
+std::string g_modsTest;  // a test script chose Mods…: "close", or the changes (JSON) to gather before Apply and Restart
 std::atomic<bool> g_manageRequested{false};
 std::atomic<bool> g_manageForTest{false};  // a test script chose the menu item: the window closes by itself
 
@@ -1354,6 +1594,9 @@ std::atomic<bool> g_manageForTest{false};  // a test script chose the menu item:
 @implementation ThumbsonsMenuTarget
 - (void)manage:(id)sender {
     g_manageRequested = true;
+}
+- (void)mods:(id)sender {
+    g_modsRequested = true;
 }
 @end
 
@@ -1452,13 +1695,23 @@ void MacUI::installManageMenuItem() {
         return;
     // SDL's app menu has a Preferences item that does nothing, on Cmd+, (where Mac apps keep their settings): Manage
     // The Thumbsons takes it over.
-    for(NSMenuItem* it in app.itemArray)
+    // Mods…, on Cmd+Shift+M, right after Manage.
+    auto addMods = [&](NSInteger at) {
+        NSMenuItem* mods = [[NSMenuItem alloc] initWithTitle:@"Mods…" action:@selector(mods:) keyEquivalent:@"m"];
+        mods.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagShift;
+        mods.target = target;
+        [app insertItem:mods atIndex:at];
+    };
+    for(NSInteger i = 0; i < app.numberOfItems; i++) {
+        NSMenuItem* it = [app itemAtIndex:i];
         if(it.action == nil && [it.keyEquivalent isEqualToString:@","]) {
             it.title = @"Manage The Thumbsons…";
             it.action = @selector(manage:);
             it.target = target;
+            addMods(i + 1);
             return;
         }
+    }
     NSInteger at = 0;
     for(NSInteger i = 0; i < app.numberOfItems; i++)
         if([app itemAtIndex:i].action == @selector(orderFrontStandardAboutPanel:))
@@ -1467,6 +1720,50 @@ void MacUI::installManageMenuItem() {
     NSMenuItem* item = [[NSMenuItem alloc] initWithTitle:@"Manage The Thumbsons…" action:@selector(manage:) keyEquivalent:@","];
     item.target = target;
     [app insertItem:item atIndex:at + 1];
+    addMods(at + 2);
+}
+
+void MacUI::requestMods() {
+    g_modsRequested = true;
+}
+
+bool MacUI::takeModsRequest() {
+    return g_modsRequested.exchange(false);
+}
+
+std::string MacUI::showMods(bool inGame) {
+    @autoreleasepool {
+        ThumbsonsPanel* p = modsPanel(false, inGame);
+        spinUntil(^BOOL { return p.loaded; }, 10);
+        [p call:@"render" args:A(modsState(inGame))];
+        __block std::string shown;
+        NSTimer* close = nil;
+        const char* t = getenv("THUMBSONS_TEST_MODS");
+        std::string test = std::exchange(g_modsTest, std::string());
+        if((t && *t) || !test.empty()) {
+            // Testing: note what the window shows (and save a picture of it with THUMBSONS_TEST_MODS=PNG), then close
+            // it; or, from a test script, gather the changes it gave and press Apply and Restart.
+            std::string png = t ? t : "";
+            NSString* then = test.empty() || test == "close"
+                                 ? @"post({do:'close'})"
+                                 : [NSString stringWithFormat:@"queue = %@; showQueue(); done()", ns(test)];
+            close = [NSTimer timerWithTimeInterval:1.5
+                                           repeats:NO
+                                             block:^(NSTimer*) {
+                                               if(!png.empty())
+                                                   snapshotTo(p, png);
+                                               [p.web evaluateJavaScript:@"[$('today').innerText, [...document.querySelectorAll('#seasons button')].map(b => b.innerText).join(', '), 'donuts ' + $('donuts').value + ', money ' + $('money').value + ', level ' + $('level').value, $('done').innerText].join(' / ')"
+                                                       completionHandler:^(id v, NSError*) {
+                                                         shown = str(v);
+                                                         [p.web evaluateJavaScript:then completionHandler:nil];
+                                                       }];
+                                             }];
+            [[NSRunLoop mainRunLoop] addTimer:close forMode:NSRunLoopCommonModes];
+        }
+        runPanel(p);
+        [close invalidate];
+        return shown;
+    }
 }
 
 bool MacUI::takeManageRequest() {
@@ -1501,6 +1798,19 @@ std::string MacUI::showManage() {
         [close invalidate];
         return shown;
     }
+}
+
+std::string MacUI::chooseModsFromMenu(const std::string& then) {
+    NSMenu* app = [[NSApp mainMenu] numberOfItems] > 0 ? [[[NSApp mainMenu] itemAtIndex:0] submenu] : nil;
+    for(NSMenuItem* it in app.itemArray)
+        if(it.action == @selector(mods:)) {
+            g_modsTest = then.empty() ? "close" : then;
+            [NSApp sendAction:it.action to:it.target from:it];
+            bool shift = it.keyEquivalentModifierMask & NSEventModifierFlagShift;
+            return std::string("chose \"") + it.title.UTF8String + "\" (Cmd+" + (shift ? "Shift+" : "") +
+                   it.keyEquivalent.uppercaseString.UTF8String + ")";
+        }
+    return "no Mods item in the app menu";
 }
 
 std::string MacUI::chooseManageFromMenu() {
@@ -1602,9 +1912,126 @@ std::string MacUI::testManageWindow(const std::string& pngPrefix) {
         },
                   60);
         snapshotTo(p, pngPrefix + "-checked.png");
+        __block BOOL answered = NO;
+        [p.web evaluateJavaScript:@"'\\nGame language: ' + $('language').selectedOptions[0].textContent"
+                completionHandler:^(id v, NSError*) {
+                  text += str(v);
+                  answered = YES;
+                }];
+        spinUntil(^BOOL { return answered; }, 5);
         [p.web.configuration.userContentController removeScriptMessageHandlerForName:@"thumbsons"];
         [p.window orderOut:nil];
         return text;
+    }
+}
+
+std::string MacUI::testModsWindow(const std::string& pngPrefix) {
+    @autoreleasepool {
+        [NSApplication sharedApplication];
+        std::string out;
+        auto js = [](ThumbsonsPanel* p, NSString* code) {
+            __block std::string v;
+            __block BOOL done = NO;
+            [p.web evaluateJavaScript:code
+                    completionHandler:^(id r, NSError* e) {
+                      v = e ? std::string("error: ") + e.localizedDescription.UTF8String : str(r);
+                      done = YES;
+                    }];
+            spinUntil(^BOOL { return done; }, 30);
+            return v;
+        };
+        // What doesn't fit: a card, a tab's pane, the currencies' note, today or coming up cut off (lists may scroll).
+        NSString* clipped = @"[...document.querySelectorAll('.card, .pane:not([hidden]), .today, .coming')]"
+                            @".concat([...document.querySelectorAll('.currencies')].filter((c) => !c.querySelector('.fields')))"
+                            @".filter((x) => x.scrollHeight > x.clientHeight + 1 || x.scrollWidth > x.clientWidth + 1)"
+                            @".map((x) => (x.id || x.className) + ' ' + x.scrollHeight + '>' + x.clientHeight).join(', ') || 'none'";
+        NSString* shows = @"[$('today').innerText, [...document.querySelectorAll('#seasons .season')].length + ' seasons', "
+                          @"'donuts ' + $('donuts').value + ', money ' + $('money').value + ', level ' + $('level').value + ', XP ' + $('xp').value, "
+                          @"$('status').innerText, $('note').innerText, $('undo').hidden ? '' : $('undo').innerText, "
+                          @"$('done').innerText].filter(x => x).join(' / ')";
+        // Over the launcher: every change happens at once.
+        ThumbsonsPanel* p = modsPanel(true, false);
+        [p.window orderFront:nil];
+        spinUntil(^BOOL { return p.loaded; }, 15);
+        [p call:@"render" args:A(modsState(false))];
+        spinUntil(^BOOL { return NO; }, 0.3);
+        snapshotTo(p, pngPrefix + "-launcher.png");
+        out += "launcher: " + js(p, shows) + "\n";
+        out += "clipped (launcher): " + js(p, clipped) + "\n";
+        auto step = [&](const char* name, NSString* action) {
+            js(p, [NSString stringWithFormat:@"$('status').innerText = ''; %@", action]);
+            spinUntil(^BOOL { return !js(p, @"$('status').innerText").empty(); }, 60);
+            out += std::string(name) + ": " + js(p, shows) + "\n";
+        };
+        step("set donuts", @"$('donuts').value = 4321; setTown()");
+        step("pin Halloween", @"pick('thohxxxiv')");
+        snapshotTo(p, pngPrefix + "-pinned.png");
+        out += "clipped (pinned): " + js(p, clipped) + "\n";
+        js(p, @"tab('pick'); 'ok'");
+        snapshotTo(p, pngPrefix + "-pick.png");
+        out += "clipped (pick): " + js(p, clipped) + "\n";
+        js(p, @"tab('off'); 'ok'");
+        out += "clipped (off): " + js(p, clipped) + "\n";
+        step("undo", @"undo()");
+        step("automatic", @"pick('auto')");
+        step("date", @"tab('date'); $('date').value = '2019-10-20'; chooseDate()");
+        snapshotTo(p, pngPrefix + "-date.png");
+        out += "clipped (date): " + js(p, clipped) + "\n";
+        out += "date tab: " + js(p, @"[...document.querySelectorAll('.tabs button')].map((b) => b.innerText + (b.classList.contains('on') ? '*' : '') + (b.classList.contains('view') ? '^' : '')).join(' ')") + "\n";
+        step("leave out Christmas", @"tab('auto'); season('christmas', false)");
+        out += "switches: " + js(p, @"[...document.querySelectorAll('#switches input')].map((c) => c.dataset.key + (c.checked ? '+' : '-')).join(' ')") + "\n";
+        step("Christmas again", @"season('christmas', true)");
+        step("automatic again", @"pick('auto')");
+        step("finish", @"skip(168)");
+        step("undo finish", @"undo()");
+        out += "unpackaged: " +
+               js(p, @"const e = S.calendar.events.find((x) => x.packaged === false); $('find').value = e.name; findEvents(); "
+                     @"const r = [...document.querySelectorAll('#found .row')].find((x) => x.innerText.includes(e.name)); "
+                     @"[r && r.classList.contains('off') ? 'greyed' : 'shown', r && r.querySelector('button') ? 'with Play' : 'no Play', "
+                     @"r ? r.querySelector('.size').innerText : '', "
+                     @"S.calendar.events.filter((x) => x.packaged === false).some((x) => [...document.querySelectorAll('#seasons option')].some((o) => o.value === x.id)) ? 'in a season' : 'in no season'].join(', ')") +
+               "\n";
+        step("skip an hour", @"skip(1)");  // leaves an Undo for the window over the game
+        [p.web.configuration.userContentController removeScriptMessageHandlerForName:@"thumbsons"];
+        [p.window orderOut:nil];
+        // Over the game: changes are gathered, and Apply and Restart asks for them to be made at the quit.
+        ThumbsonsPanel* g = modsPanel(true, true);
+        [g.window orderFront:nil];
+        spinUntil(^BOOL { return g.loaded; }, 15);
+        [g call:@"render" args:A(modsState(true))];
+        spinUntil(^BOOL { return NO; }, 0.3);
+        out += "in game: " + js(g, shows) + "\n";
+        js(g, @"tab('pick'); pick('xmas2022'); $('donuts').value = 5000; setTown(); skip(8); 'ok'");
+        snapshotTo(g, pngPrefix + "-game.png");
+        out += "clipped (game): " + js(g, clipped) + "\n";
+        js(g, @"tab('auto'); 'ok'");
+        snapshotTo(g, pngPrefix + "-game-auto.png");
+        out += "clipped (game, Automatic): " + js(g, clipped) + "\n";
+        out += "gathered: " + js(g, shows) + "\n";
+        // A value past its limit; a second Set; and the old value typed back.
+        js(g, @"window.was = $('money').value; $('level').value = 1000; setTown(); 'ok'");
+        out += "too much: " + js(g, @"$('townNote').innerText + ' note: ' + $('note').innerText") + "\n";
+        js(g, @"$('level').value = 50; setTown(); setTown(); 'ok'");
+        out += "set twice: " + js(g, shows) + "\n";
+        js(g, @"$('level').value = player().level; setTown(); 'ok'");
+        out += "typed back: " + js(g, shows) + "\n";
+        js(g, @"undo(); season('halloween', false); tab('pick'); $('repeat').checked = true; repeatChanged(); 'ok'");
+        out += "with undo: " + js(g, shows) + "\n";
+        js(g, @"done(); 'ok'");
+        spinUntil(^BOOL { return g.outcome == 2; }, 10);
+        Manage::Pending pending = Manage::requested();
+        out += std::string("after Apply and Restart: ") +
+               (pending.kind == Manage::Pending::MODS ? "mods requested: " + pending.mods + ", skip " +
+                                                            std::to_string(pending.skipHours) + " h" +
+                                                            (pending.reopen ? ", then open again" : "") +
+                                                            (pending.undo ? ", undo first" : "") +
+                                                            (pending.player.empty() ? "" : ", player " + pending.player)
+                                                      : "nothing requested") +
+               "; events now " + Settings::eventsJson();
+        Manage::request({});  // a test: nothing quits
+        [g.web.configuration.userContentController removeScriptMessageHandlerForName:@"thumbsons"];
+        [g.window orderOut:nil];
+        return out;
     }
 }
 

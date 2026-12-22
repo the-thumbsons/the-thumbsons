@@ -1,0 +1,19 @@
+# Over the game: opens the town, then Mods… from the app menu, gathers a new event and donuts, and presses Apply and
+# Restart. The app quits, applies them and opens again straight into the game (--play), on the same data folder;
+# mods_reopened.script is for that second start (THUMBSONS_TEST_REOPEN="--probe --seconds 120 --script ...").
+# Run on a copy of the data folder (host/tests/mods.sh does).
+#
+# Same start as relaunch.script: stop if the age screen comes back, otherwise play anonymously from the title.
+if 0.50 0.60 07181E 16 90
+  wait 2
+  dump mods-age-screen-again
+  quit
+end
+if 0.012 0.928 FFFFFF 24 240
+  wait 2
+  tap 0.92 0.978                    # the button to play without an account
+end
+wait 40
+dump mods-before
+window mods {"event":"thohxxxiv","mods":{"donuts":4242}}
+wait 30

@@ -71,6 +71,17 @@ void installManageMenuItem();
 bool takeManageRequest();
 // Returns what the window showed when a test script opened it ("window manage"), else nothing.
 std::string showManage();
+// Mods… in the app menu (Cmd+Shift+M; installManageMenuItem adds it). takeModsRequest() is true once after the player
+// chose it (or requestMods() was called, for the key in the game window); then showMods() opens the window (modal).
+// In the game (`inGame`), its changes are gathered: if the player pressed Apply and Restart, Manage::requested() says
+// so, and the host quits, applies them and opens again. From the launcher they happen at once. THUMBSONS_TEST_MODS=PNG
+// makes it save a picture, note what it shows (returned) and close by itself.
+void requestMods();
+bool takeModsRequest();
+std::string showMods(bool inGame);
+// For test scripts: choose Mods… in the app menu, as a click does. `then`: empty, the window closes itself; or the
+// changes to gather, as the page keeps them ({"event": ID, "mods": {...}, "skip": H}), then Apply and Restart.
+std::string chooseModsFromMenu(const std::string& then);
 // For test scripts: choose Manage The Thumbsons in the app menu, as a click does. The window then shows between frames
 // and closes by itself.
 std::string chooseManageFromMenu();
@@ -78,6 +89,10 @@ std::string chooseManageFromMenu();
 // its file check. PNGs of each state go to <pngPrefix>-*.png; `text` / the return value is what the page shows.
 bool testSetupWindow(const std::vector<std::string>& inputs, const std::string& pngPrefix, std::string& text);
 std::string testManageWindow(const std::string& pngPrefix);
+// Testing: the Mods window off screen, over the launcher (sets donuts, pins an event, undoes, back to Automatic: real
+// changes, so only on a copy of the data folder) and over the game (gathers changes, presses Apply and Restart; nothing
+// quits). Saves PNGs and returns what it showed at each step.
+std::string testModsWindow(const std::string& pngPrefix);
 // Testing, off screen: the launcher as it opens once set up (read only). A PNG goes to <pngPrefix>-welcome.png; the
 // return value is what the page shows.
 std::string testLauncherWindow(const std::string& pngPrefix);

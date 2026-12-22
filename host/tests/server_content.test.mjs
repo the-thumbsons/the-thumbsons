@@ -17,6 +17,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import zlib from "node:zlib";
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const serverDir = path.resolve(process.env.THUMBSONS_SERVER_DIR || path.join(repo, "third_party/gameserver-reborn"));
@@ -78,7 +79,7 @@ async function contentServer(files) {
 async function saveServer(data, { downloads, origin }) {
   const backend = path.join(data, "backend");
   fs.mkdirSync(backend, { recursive: true });
-  fs.mkdirSync(path.join(data, "saves"), { recursive: true });
+  // No saves folder unless the test made one: a new player has none, and the server has to make it.
   const port = await freePort();
   const config = {
     ...sample,
@@ -117,7 +118,7 @@ async function saveServer(data, { downloads, origin }) {
   }
   const stop = () =>
     new Promise((resolve) => {
-      if (child.exitCode !== null) return resolve();
+      if (child.exitCode !== null || child.signalCode !== null) return resolve();
       child.once("exit", resolve);
       child.kill("SIGTERM");
     });
@@ -144,6 +145,43 @@ function filesUnder(dir) {
   if (!fs.existsSync(dir)) return [];
   return fs.readdirSync(dir, { recursive: true }).filter((f) => fs.statSync(path.join(dir, f)).isFile()).sort();
 }
+
+// The game's first request for an account: a new player without an EA login.
+const signIn = "/connect/auth?authenticator_login_type=mobile_anonymous&response_type=code%20lnglv_token";
+const within = (ms, promise, what) =>
+  Promise.race([promise, new Promise((_, reject) => setTimeout(() => reject(new Error(what())), ms).unref())]);
+
+test("a brand-new player, with no saves folder yet, can sign in", async (t) => {
+  // Up to 1.0.2 nothing made the folder: the players' database couldn't open, the sign-in was never answered, and
+  // the game showed "Cannot Connect to Server ... After January 24th 2025".
+  const data = tempData();
+  const s = await saveServer(data, { downloads: false });
+  t.after(async () => (await s.stop(), fs.rmSync(data, { recursive: true, force: true })));
+  const r = await within(5000, get(s.port, signIn), () => "no answer to the sign-in:\n" + s.output());
+  assert.equal(r.status, 200);
+  const { code, lnglv_token } = JSON.parse(r.body);
+  assert.ok(code && lnglv_token);
+  assert.doesNotMatch(s.output(), /SQLITE/);
+  const rows = await rowsOf(path.join(data, "saves/users.db"), "SELECT MayhemId FROM UserData");
+  assert.equal(rows.length, 1);
+});
+
+for (const [what, breakIt] of [
+  ["can't be made", (saves) => fs.writeFileSync(saves, "a file, where the folder goes")],
+  ["has a players' database that isn't one", (saves) => {
+    fs.mkdirSync(saves);
+    fs.writeFileSync(path.join(saves, "users.db"), "not a database, ".repeat(100));
+  }],
+])
+  test(`a saves folder that ${what}: the server says why and stops, instead of leaving the game waiting`, async (t) => {
+    const data = tempData();
+    t.after(() => fs.rmSync(data, { recursive: true, force: true }));
+    breakIt(path.join(data, "saves"));
+    await assert.rejects(
+      saveServer(data, { downloads: false }).then((s) => s.stop()),
+      /the server exited:[^]*Can't start: /,
+    );
+  });
 
 test("with downloads off, a missing package is a 404 and nothing is fetched", async (t) => {
   const cdn = await contentServer({ "/simpsons/dlc/A.zip": zipLike(1000) });
@@ -229,11 +267,98 @@ test("a package the content server doesn't have is remembered, also after a rest
   assert.equal((await get(s.port, "/dlc/dlc/Gone.zip")).status, 404);
   assert.equal((await get(s.port, "/dlc/dlc/Gone.zip")).status, 404);
   assert.equal(cdn.count("/simpsons/dlc/Gone.zip"), 1);
-  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(s.backend, "content-misses.json"), "utf8")), ["dlc/Gone.zip"]);
+  const misses = path.join(s.backend, "content-misses.json");
+  assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(misses, "utf8"))), ["dlc/Gone.zip"]);
   await s.stop();
   s = await saveServer(data, { downloads: true, origin: cdn.origin });
   assert.equal((await get(s.port, "/dlc/dlc/Gone.zip")).status, 404);
   assert.equal(cdn.count("/simpsons/dlc/Gone.zip"), 1);
+  // Not for good: the "not found" may have been a hotel's Wi-Fi. A day later it's asked for again.
+  for (const old of [JSON.stringify({ "dlc/Gone.zip": Date.now() - 25 * 3600 * 1000 }), '["dlc/Gone.zip"]' /* as 1.0.x kept it */]) {
+    await s.stop();
+    fs.writeFileSync(misses, old);
+    const before = cdn.count("/simpsons/dlc/Gone.zip");
+    s = await saveServer(data, { downloads: true, origin: cdn.origin });
+    assert.equal((await get(s.port, "/dlc/dlc/Gone.zip")).status, 404);
+    assert.equal(cdn.count("/simpsons/dlc/Gone.zip"), before + 1, old);
+  }
+});
+
+test("the content's index is always asked for again: without it no game starts", async (t) => {
+  const files = {};
+  const cdn = await contentServer(files);
+  const data = tempData();
+  const s = await saveServer(data, { downloads: true, origin: cdn.origin });
+  t.after(async () => (await s.stop(), cdn.close(), fs.rmSync(data, { recursive: true, force: true })));
+  assert.equal((await get(s.port, "/dlc/dlc/DLCIndex.zip")).status, 404);
+  files["/simpsons/dlc/DLCIndex.zip"] = zipLike(3000);
+  assert.equal((await get(s.port, "/dlc/dlc/DLCIndex.zip")).status, 200);
+});
+
+// A zip with one file, compressed as EA's content server's are.
+function zipOf(name, text) {
+  const data = Buffer.from(text), body = zlib.deflateRawSync(data), n = Buffer.from(name);
+  const head = Buffer.alloc(30);
+  head.writeUInt32LE(0x04034b50, 0);
+  head.writeUInt16LE(20, 4);
+  head.writeUInt16LE(8, 8);
+  head.writeUInt32LE(body.length, 18);
+  head.writeUInt32LE(data.length, 22);
+  head.writeUInt16LE(n.length, 26);
+  return Buffer.concat([head, n, body, Buffer.alloc(40)]); // (the central directory isn't read)
+}
+const pack = (lang, tier, file, platform = "android") =>
+  `<Package platform="${platform}" unzip="false" minVersion="4.69.0" tier="${tier}" xml="" type="" ignore="false">
+     <LocalDir name="dlc" /><FileSize val="3" /><FileName val="${file}" /><Language val="${lang}" /></Package>`;
+
+test("a language is ready once its files are here, or can be downloaded; otherwise the app starts in English", async (t) => {
+  const files = {
+    "/simpsons/dlc/DLCIndex.zip": zipOf("DLCIndex.xml", '<MasterDLCIndex><IndexFile index="dlc:DLCIndex-v4.zip" version="4.69.0" /></MasterDLCIndex>'),
+    "/simpsons/dlc/DLCIndex-v4.zip": zipOf("DLCIndex-v4.xml", "<DlcIndex>" + [
+      pack("en", "all", "a:textpools-en.zip", "all"), pack("es", "ipad3", "v:movie-es.zip"), pack("es", "all", "a:textpools-es.zip", "all"),
+      pack("es", "ipad3", "v:movie-ios-es.zip", "ios"), pack("es", "iphone", "v:movie-small-es.zip"), pack("fr", "all", "a:textpools-fr.zip", "all"),
+    ].join("\n") + "</DlcIndex>"),
+    "/simpsons/a/textpools-es.zip": zipLike(3000),
+    "/simpsons/v/movie-es.zip": zipLike(4000),
+  };
+  const cdn = await contentServer(files);
+  const data = tempData();
+  let s = await saveServer(data, { downloads: true, origin: cdn.origin });
+  t.after(async () => (await s.stop(), cdn.close(), fs.rmSync(data, { recursive: true, force: true })));
+  const ask = async (code) => JSON.parse((await get(s.port, "/thumbsons/language/" + code)).body);
+  assert.deepEqual(await ask("es"), { ready: true, missing: 1 }, "the texts come first");
+  assert.ok(filesUnder(s.dlc).includes("a/textpools-es.zip"));
+  assert.deepEqual(await ask("es"), { ready: true, missing: 0 });
+  assert.deepEqual(filesUnder(s.dlc).filter((f) => f.includes("-es")), ["a/textpools-es.zip", "v/movie-es.zip"], "not iOS's, nor a phone's");
+  assert.deepEqual(await ask("fr"), { ready: false, missing: 1 }, "it can't be had");
+  assert.deepEqual(await ask("xx"), { ready: false, missing: 0 }, "no such language");
+  await s.stop();
+  s = await saveServer(data, { downloads: false });
+  assert.deepEqual(await ask("es"), { ready: true, missing: 0 }, "all here: downloads aren't needed");
+  fs.rmSync(path.join(s.dlc, "v/movie-es.zip"));
+  assert.deepEqual(await ask("es"), { ready: false, missing: 1 }, "downloads off, and a file isn't here");
+  fs.rmSync(path.join(s.dlc, "dlc"), { recursive: true });
+  assert.deepEqual(await ask("es"), { ready: false, missing: 0 }, "no index");
+});
+
+test("a package the content server refuses for now (403) is asked for again, and comes when it can", async (t) => {
+  let refuse = true;
+  const pkg = zipLike(3000);
+  const cdn = await contentServer({
+    "/simpsons/dlc/B.zip": (req, res) => {
+      res.writeHead(refuse ? 403 : 200, refuse ? {} : { "content-length": pkg.length });
+      res.end(refuse ? "not now" : pkg);
+    },
+  });
+  const data = tempData();
+  const s = await saveServer(data, { downloads: true, origin: cdn.origin });
+  t.after(async () => (await s.stop(), cdn.close(), fs.rmSync(data, { recursive: true, force: true })));
+  assert.equal((await get(s.port, "/dlc/dlc/B.zip")).status, 502);
+  assert.ok(!fs.existsSync(path.join(s.backend, "content-misses.json")));
+  refuse = false;
+  const r = await get(s.port, "/dlc/dlc/B.zip");
+  assert.equal(r.status, 200);
+  assert.ok(r.body.equals(pkg));
 });
 
 test("an answer that isn't a zip, or a download cut short, isn't kept", async (t) => {
@@ -312,10 +437,10 @@ const landType = protobuf.loadSync(path.join(serverDir, "TappedOut.proto")).look
 const makeTown = (id, level) =>
   Buffer.from(landType.encode(landType.fromObject({ id, userData: { level }, buildingData: [{}, {}, {}] })).finish());
 
-function getTown(port, id) {
+function getTown(port, id, what = "protoland") {
   return new Promise((resolve, reject) => {
     const req = http.request(
-      { host: "127.0.0.1", port, path: `/mh/games/bg_gameserver_plugin/protoland/${id}/`,
+      { host: "127.0.0.1", port, path: `/mh/games/bg_gameserver_plugin/${what}/${id}/`,
         headers: { host: `127.0.0.1:${port}`, nucleus_token: "a-test-token" } },
       (res) => {
         const parts = [];
@@ -349,7 +474,8 @@ test("the town checker tells a town from other files", () => {
       const r = spawnSync(process.execPath, ["src/thumbsons-town.js", "check", f], { cwd: serverDir, encoding: "utf8" });
       return { code: r.status, ...JSON.parse(r.stdout) };
     };
-    assert.deepEqual(run(makeTown("3042000000000077", 12)), { code: 0, ok: true, level: 12, buildings: 3 });
+    const town = run(makeTown("3042000000000077", 12));
+    assert.deepEqual([town.code, town.ok, town.level, town.buildings, town.format], [0, true, 12, 3, "plain"]);
     for (const bytes of [Buffer.alloc(0), crypto.randomBytes(4000), Buffer.alloc(11 * 1024 * 1024),
                          Buffer.from(landType.encode(landType.fromObject({ id: "x" })).finish())]) {
       const r = run(bytes);
@@ -383,6 +509,221 @@ test("an imported town waiting for a player with no town is served to them, unde
   assert.equal(again.status, 200);
   assert.equal(landType.decode(again.body).userData.level, 939);
   assert.match(s.output(), /the imported town is now player 3042000000000055's town/);
+});
+
+test("an imported town saved after the game's date is moved to it before it's served, with its donuts", async (t) => {
+  const data = tempData();
+  const id = "3042000000000057";
+  const saves = await playerWithoutTown(data, id);
+  const now = Math.floor(Date.now() / 1000);
+  const town = landType.fromObject({
+    id: "1999000000000002",
+    userData: { level: 20 },
+    friendData: { lastPlayedTime: now },
+    buildingData: [{ building: 1, updateTime: now - 60 }],
+    jobData: [{ updateTime: now - 5 }],
+  });
+  fs.writeFileSync(path.join(saves, ".imported-town.land"), landType.encode(town).finish());
+  const currencyType = protobuf.loadSync(path.join(serverDir, "TappedOut.proto")).lookupType("Data.CurrencyData");
+  const donuts = currencyType.create({ id: "1999000000000002", vcTotalAwarded: 4321, vcBalance: 4321, createdAt: 1715911362 });
+  fs.writeFileSync(path.join(saves, ".imported-town.currency"), currencyType.encode(donuts).finish());
+  const s = await saveServer(data, { downloads: false, origin: "" });
+  t.after(async () => (await s.stop(), fs.rmSync(data, { recursive: true, force: true })));
+  assert.match(s.output(), /the imported town was saved after the game's date: moved back \d+ days/);
+  const served = landType.decode((await getTown(s.port, id)).body);
+  const time = await new Promise((resolve, reject) =>
+    http.get({ host: "127.0.0.1", port: s.port, path: "/mh/games/lobby/time" }, (res) => {
+      let body = "";
+      res.on("data", (d) => (body += d));
+      res.on("end", () => resolve(Number(/<epochMilliseconds>(\d+)</.exec(body)[1]) / 1000));
+    }).on("error", reject),
+  );
+  assert.ok(Math.abs(Number(served.friendData.lastPlayedTime) - time) < 120, "last played on the game's date");
+  assert.equal(Number(served.jobData[0].updateTime) - Number(served.friendData.lastPlayedTime), -5, "and the job with it");
+  const c = await getTown(s.port, id, "protocurrency");
+  assert.equal(c.status, 200);
+  const got = currencyType.decode(c.body);
+  assert.equal(got.vcBalance, 4321);
+  assert.equal(got.id, id, "the donuts are the player's own");
+  assert.ok(!fs.existsSync(path.join(saves, ".imported-town.currency")));
+  assert.match(s.output(), /the 4321 donuts imported with the town are now player 3042000000000057's/);
+});
+
+// The game signs in without an EA account twice on a first start (by itself, then when the player taps "Tap to play
+// anonymously"). Up to 1.0.2 each made a new account, so the next start didn't find the first one's town.
+test("signing in anonymously again is the same player", async (t) => {
+  const data = tempData();
+  const s = await saveServer(data, { downloads: false });
+  t.after(async () => (await s.stop(), fs.rmSync(data, { recursive: true, force: true })));
+  const first = JSON.parse((await get(s.port, signIn)).body);
+  assert.deepEqual(JSON.parse((await get(s.port, signIn)).body), first);
+  const rows = await rowsOf(path.join(data, "saves/users.db"), "SELECT MayhemId FROM UserData");
+  assert.equal(rows.length, 1);
+});
+
+// A saves folder with these players: [{id, email, level, donuts}], tokens "at-<id>" and codes "ac-<id>".
+async function savesWith(data, players) {
+  const saves = path.join(data, "saves");
+  fs.mkdirSync(saves, { recursive: true });
+  const statements = [
+    "CREATE TABLE UserData (MayhemId text unique, UserId int unique, UserName text unique, UserEmail text unique, " +
+      "UserCred int, UserAccessToken string unique, UserAccessCode string unique, UserRefreshToken string unique, " +
+      "SessionId string unique, SessionKey string unique, WholeLandToken string, LandSavePath string, CurrencySavePath string)",
+  ];
+  const currency = protobuf.loadSync(path.join(serverDir, "TappedOut.proto")).lookupType("Data.CurrencyData");
+  players.forEach(({ id, email, level, donuts }, i) => {
+    const file = (ext) => path.join(saves, id, id + ext);
+    if (level) {
+      fs.mkdirSync(path.join(saves, id), { recursive: true });
+      fs.writeFileSync(file(".land"), makeTown(id, level));
+    }
+    if (donuts)
+      fs.writeFileSync(file(".currency"), currency.encode(currency.create({ id, vcTotalAwarded: donuts, vcBalance: donuts })).finish());
+    statements.push([
+      "INSERT INTO UserData (MayhemId, UserId, UserEmail, UserAccessToken, UserAccessCode, LandSavePath, CurrencySavePath) " +
+        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+      [id, 1000000000001 + i, email ?? null, "at-" + id, "ac-" + id, level ? file(".land") : null, donuts ? file(".currency") : null],
+    ]);
+  });
+  await sql(path.join(saves, "users.db"), statements);
+  return { saves, balance: (bytes) => Number(currency.decode(bytes).vcBalance) };
+}
+
+const [playerA, playerB, playerC] = ["3042000000000001", "3042000000000002", "3042000000000003"];
+
+test("an anonymous sign-in finds the player who has a town, and never an EA login's", async (t) => {
+  const data = tempData();
+  await savesWith(data, [{ id: playerA, level: 12 }, { id: playerB }, { id: playerC, email: "someone@example.com", level: 30 }]);
+  const s = await saveServer(data, { downloads: false });
+  t.after(async () => (await s.stop(), fs.rmSync(data, { recursive: true, force: true })));
+  assert.deepEqual(JSON.parse((await get(s.port, signIn)).body), { code: "ac-" + playerA, lnglv_token: "at-" + playerA });
+});
+
+// With two towns (1.0.x could leave one under each of its two accounts), Import and Mods take the one the game opens.
+test("whose town the game opens: the same player the sign-in gives, asked without the server", async (t) => {
+  const current = (data) => {
+    const config = path.join(data, "config.json");
+    fs.writeFileSync(config, JSON.stringify({ dataDirectory: path.join(data, "saves") }));
+    const run = (script, ...args) => {
+      const r = spawnSync(process.execPath, ["src/" + script, args[0], config, ...args.slice(1)], { cwd: serverDir, encoding: "utf8" });
+      return JSON.parse(r.stdout || '{"none":true}');
+    };
+    return { id: run("thumbsons-players.js", "current").id, mods: run("thumbsons-mods.js", "read"), run };
+  };
+  const data = tempData();
+  await savesWith(data, [{ id: playerA, level: 40 }, { id: playerB, level: 3 }, { id: playerC }]);
+  const s = await saveServer(data, { downloads: false });
+  t.after(async () => (await s.stop(), fs.rmSync(data, { recursive: true, force: true })));
+  assert.equal(JSON.parse((await get(s.port, signIn)).body).code, "ac-" + playerB);
+  const two = current(data);
+  assert.equal(two.id, playerB);
+  assert.deepEqual(two.mods.players.map((p) => p.id), [playerB, playerA], "Mods lists it first");
+  const set = two.run("thumbsons-mods.js", "apply", JSON.stringify({ money: 777 }));
+  assert.equal(set.id, playerB, "and changes it when no player is named");
+  // Nothing on record (a town put there by hand): the only one, or it isn't clear.
+  const byHand = tempData();
+  t.after(() => fs.rmSync(byHand, { recursive: true, force: true }));
+  for (const [id, want] of [[playerA, playerA], [playerB, ""]]) {
+    fs.mkdirSync(path.join(byHand, "saves", id), { recursive: true });
+    fs.writeFileSync(path.join(byHand, "saves", id, id + ".land"), makeTown(id, 5));
+    assert.equal(current(byHand).id, want);
+  }
+});
+
+test("the other town: found, switched to with its donuts, and back again; an EA login's is never offered", async (t) => {
+  const data = tempData();
+  const { saves, balance } = await savesWith(data, [
+    { id: playerA, level: 40, donuts: 321 },
+    { id: playerB, level: 3, donuts: 5 },
+    { id: playerC, email: "someone@example.com", level: 60 },
+  ]);
+  t.after(() => fs.rmSync(data, { recursive: true, force: true }));
+  const config = path.join(data, "config.json");
+  fs.writeFileSync(config, JSON.stringify({ dataDirectory: saves }));
+  const ask = (command) =>
+    JSON.parse(spawnSync(process.execPath, ["src/thumbsons-players.js", command, config], { cwd: serverDir, encoding: "utf8" }).stdout);
+  const other = ask("other");
+  assert.deepEqual([other.id, other.level, other.buildings], [playerA, 40, 3]);
+  const before = filesUnder(saves);
+  const now = ask("switch");
+  assert.deepEqual([now.ok, now.id, now.level], [true, playerB, 40]);
+  assert.deepEqual(filesUnder(saves), before, "nothing left over, nothing lost");
+  assert.equal(ask("current").id, playerB, "the same player");
+  assert.deepEqual([ask("other").id, ask("other").level], [playerA, 3], "the town before is the other one now");
+  const s = await saveServer(data, { downloads: false });
+  assert.equal(landType.decode((await getTown(s.port, playerB)).body).userData.level, 40);
+  assert.equal(balance((await getTown(s.port, playerB, "protocurrency")).body), 321);
+  await s.stop();
+  assert.equal(ask("switch").level, 3);
+  assert.equal(ask("other").level, 40);
+  const alone = tempData();
+  t.after(() => fs.rmSync(alone, { recursive: true, force: true }));
+  const { saves: one } = await savesWith(alone, [{ id: playerA, level: 4 }, { id: playerC, email: "someone@example.com", level: 60 }]);
+  fs.writeFileSync(config, JSON.stringify({ dataDirectory: one }));
+  assert.equal(ask("other").id, "");
+  assert.match(ask("switch").error, /no other town/);
+});
+
+test("logging out of an EA login goes back to the player there was", async (t) => {
+  const data = tempData();
+  await savesWith(data, [{ id: playerA, level: 12 }, { id: playerB, email: "someone@example.com" }]);
+  const s = await saveServer(data, { downloads: false });
+  t.after(async () => (await s.stop(), fs.rmSync(data, { recursive: true, force: true })));
+  const r = await fetch(`http://127.0.0.1:${s.port}/connect/token?grant_type=remove_authenticator`, { method: "POST" });
+  assert.equal((await r.json()).access_token, "at-" + playerA);
+  assert.equal((await rowsOf(path.join(data, "saves/users.db"), "SELECT MayhemId FROM UserData")).length, 2);
+});
+
+test("a town left under the other account by 1.0.x comes along, with its donuts", async (t) => {
+  const data = tempData();
+  const { saves, balance } = await savesWith(data, [{ id: playerA, level: 7, donuts: 321 }, { id: playerB }]);
+  const s = await saveServer(data, { downloads: false });
+  t.after(async () => (await s.stop(), fs.rmSync(data, { recursive: true, force: true })));
+  const r = await getTown(s.port, playerB);
+  assert.equal(r.status, 200, s.output());
+  const served = landType.decode(r.body);
+  assert.deepEqual([served.id, served.userData.level], [playerB, 7]);
+  assert.equal(balance((await getTown(s.port, playerB, "protocurrency")).body), 321);
+  assert.deepEqual(filesUnder(saves), [`${playerB}/${playerB}.currency`, `${playerB}/${playerB}.land`, "users.db"]);
+  assert.match(s.output(), /player 3042000000000001's town is now player 3042000000000002's/);
+  assert.equal((await getTown(s.port, playerA)).status, 200, "asked for as the old account, it follows again");
+});
+
+test("a town is never taken from an EA login, or when it isn't clear whose it is", async (t) => {
+  for (const players of [
+    [{ id: playerA, email: "someone@example.com", level: 7 }, { id: playerC }],
+    [{ id: playerA, level: 7 }, { id: playerB, level: 9 }, { id: playerC }],
+    [{ id: playerA, level: 7 }, { id: playerC, email: "someone@example.com" }],
+  ]) {
+    const data = tempData();
+    const { saves } = await savesWith(data, players);
+    const before = filesUnder(saves);
+    const s = await saveServer(data, { downloads: false });
+    t.after(async () => (await s.stop(), fs.rmSync(data, { recursive: true, force: true })));
+    assert.equal((await getTown(s.port, playerC)).status, 404);
+    assert.deepEqual(filesUnder(saves), before);
+  }
+});
+
+test("donuts work before the town is first saved, whichever the game asks first", async (t) => {
+  const extra = protobuf.loadSync(path.join(serverDir, "TappedOut.proto")).lookupType("Data.ExtraLandMessage");
+  for (const first of ["protocurrency", "extraLandUpdate"]) {
+    const data = tempData();
+    const { balance } = await savesWith(data, [{ id: playerA }]);
+    const s = await saveServer(data, { downloads: false });
+    t.after(async () => (await s.stop(), fs.rmSync(data, { recursive: true, force: true })));
+    if (first === "extraLandUpdate") {
+      const r = await within(5000, fetch(`http://127.0.0.1:${s.port}/mh/games/bg_gameserver_plugin/extraLandUpdate/${playerA}/protoland/`, {
+        method: "POST",
+        headers: { "content-type": "application/x-protobuf", nucleus_token: "at-" + playerA },
+        body: extra.encode(extra.create({ currencyDelta: [{ id: 1, amount: 25 }] })).finish(),
+      }), () => "no answer to the donuts update:\n" + s.output());
+      assert.equal(r.status, 200);
+    }
+    const r = await within(5000, getTown(s.port, playerA, "protocurrency"), () => "no answer to the donuts request:\n" + s.output());
+    assert.equal(r.status, 200);
+    assert.equal(balance(r.body), first === "extraLandUpdate" ? 25 : 0);
+  }
 });
 
 test("with no imported town waiting, a player with no town still gets none", async (t) => {

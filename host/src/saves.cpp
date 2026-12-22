@@ -22,7 +22,37 @@ const size_t kKeep = 20;
 const char* kSignature = ".thumbsons-signature";
 const char* kOlderSignature = ".springfield-signature";  // the same note, from before the app's new name
 
-// What the save folder holds right now: path, size and modification time of every file (backups excluded).
+// The game's own copies of the town (<data>/files/save: <id>, <id>B, <id>Extra). At boot the game sends its copy to
+// the server, so a backup without them couldn't be put back: they're kept in each backup's game-save/.
+const char* kGameSave = "game-save";
+fs::path gameSaves() {
+    return HostPaths::dataDir() + "files/save";
+}
+std::vector<fs::path> gameCopies() {
+    std::vector<fs::path> out;
+    std::error_code ec;
+    for(auto& e : fs::directory_iterator(gameSaves(), ec)) {
+        std::string n = e.path().filename().string();
+        if(!n.empty() && n[0] != '.' && n.find(".thumbsons-new") == std::string::npos && e.is_regular_file(ec))
+            out.push_back(e.path());
+    }
+    std::sort(out.begin(), out.end());
+    return out;
+}
+
+std::string fileLine(const std::string& rel, const fs::path& p) {
+    std::error_code ec;
+    auto size = fs::file_size(p, ec);
+    long long mtime = (long long)std::chrono::duration_cast<std::chrono::milliseconds>(
+                          fs::last_write_time(p, ec).time_since_epoch())
+                          .count();
+    std::ostringstream line;
+    line << rel << '\t' << size << '\t' << mtime;
+    return line.str();
+}
+
+// What the save folder and the game's copies hold right now: path, size and modification time of every file
+// (backups excluded).
 std::string signatureOf(const fs::path& saves) {
     std::vector<std::string> lines;
     std::error_code ec;
@@ -36,14 +66,10 @@ std::string signatureOf(const fs::path& saves) {
         }
         if(!it->is_regular_file())
             continue;
-        auto size = it->file_size(ec);
-        long long mtime = (long long)std::chrono::duration_cast<std::chrono::milliseconds>(
-                              fs::last_write_time(it->path(), ec).time_since_epoch())
-                              .count();
-        std::ostringstream line;
-        line << rel.string() << '\t' << size << '\t' << mtime;
-        lines.push_back(line.str());
+        lines.push_back(fileLine(rel.string(), it->path()));
     }
+    for(auto& g : gameCopies())
+        lines.push_back(fileLine(std::string(kGameSave) + "/" + g.filename().string(), g));
     std::sort(lines.begin(), lines.end());
     std::string out;
     for(auto& l : lines)
@@ -115,6 +141,15 @@ void Saves::backup(const char* reason) {
             else
                 copied++;
         }
+    }
+    for(auto& g : gameCopies()) {
+        std::error_code e2;
+        fs::create_directories(dest / kGameSave, e2);
+        fs::copy_file(g, dest / kGameSave / g.filename(), fs::copy_options::overwrite_existing, e2);
+        if(e2)
+            Log::warn(TAG, "Could not back up the game's copy %s: %s", g.filename().c_str(), e2.message().c_str());
+        else
+            copied++;
     }
     std::ofstream(dest / kSignature, std::ios::binary) << sig;
     Log::info(TAG, "Backed up the town (%s): %zu files -> backups/%s", reason, copied, dest.filename().c_str());

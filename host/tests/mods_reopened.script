@@ -1,0 +1,15 @@
+# The second start after Apply and Restart (mods_restart.script): into the town, a picture of it, then quit, so its
+# save shows what the game made of the new event and donuts.
+if 0.50 0.60 07181E 16 90
+  wait 2
+  dump mods-age-screen-again
+  quit
+end
+if 0.012 0.928 FFFFFF 24 240
+  wait 2
+  tap 0.92 0.978
+end
+wait 45
+dump mods-after
+wait 5
+quit

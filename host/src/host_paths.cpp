@@ -139,9 +139,19 @@ static void patchContentBase() {
         throw std::runtime_error("Could not replace the engine library");
 }
 
+bool makeDir(const std::string& path) {
+    try {
+        FileUtil::mkdirRecursive(path);
+        return true;
+    } catch(const std::exception& e) {
+        fprintf(stderr, "The Thumbsons: can't make a folder: %s\n", e.what());
+        return false;
+    }
+}
+
 void ensure() {
-    FileUtil::mkdirRecursive(dataDir());
-    FileUtil::mkdirRecursive(logsDir());
+    makeDir(dataDir());
+    makeDir(logsDir());
     // The game file, engine libraries and settings come from setup (setup/setup.h); once they're there, point
     // the engine at the built-in server.
     if(exists(gameLibDir() + "libscorpio.so"))
