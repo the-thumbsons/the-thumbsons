@@ -8,7 +8,7 @@
 namespace Manage {
 
 struct Backup {
-    std::string name;  // the folder in saves/backups, e.g. 2026-12-11_14-05-20
+    std::string name;  // the folder in saves/backups, e.g. 2026-12-11_14-05-20; or in update-backups, with the versions
     long long bytes = 0;
 };
 std::vector<Backup> backups();  // newest first
@@ -16,6 +16,15 @@ std::vector<Backup> backups();  // newest first
 // Puts a backup back as the town. Only while the game and the server aren't running. The town as it was is backed
 // up first, so this can be undone the same way.
 bool restore(const std::string& name, std::string& error);
+
+// How the town's files are kept, as a number that goes up only when a version changes it in a way older ones can't read.
+// The version that does so writes the new number to <data>/saves/.thumbsons-format when it converts the town. That file
+// goes with the town into every backup and back out of it; without one it's 1, and it has been so far.
+// A version that finds a higher number than its own leaves the town alone (main.cpp asks the player what to do).
+constexpr int kTownFormat = 1;
+int townFormat();
+// The newest backup this version can open, for that question. False if there's none.
+bool newestReadable(Backup& backup);
 
 // Moves the game file and what was made from it (apk/ and game/) aside, into previous-setup/<date_time>/, so the
 // next launch asks for a copy of the game again. The town and the content stay. `movedTo` is that folder.

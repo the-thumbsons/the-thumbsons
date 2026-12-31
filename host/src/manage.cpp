@@ -34,6 +34,8 @@ namespace Manage {
 namespace {
 
 const std::regex kStamp(R"(\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}(-\d+)?)");
+// One made before an update (Saves::backupForUpdate): <date_time>_<from>-to-<to>, in update-backups.
+const std::regex kUpdateStamp(R"(\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}_([0-9.]+)-to-([0-9.]+)(-\d+)?)");
 const char* kSignature = ".thumbsons-signature";  // saves.cpp's note of what a backup holds
 const char* kOlderSignature = ".springfield-signature";  // the same note, from before the app's new name
 
@@ -226,6 +228,18 @@ std::string stampNow() {
     return name;
 }
 
+// Whatever changes the town backs it up first; when that can't be done, it doesn't go on.
+std::string notBackedUp(const std::string& problem) {
+    return "Your town couldn't be backed up first (" + problem + "), so nothing was changed.";
+}
+
+// A backup's folder: one of the newest 20 (saves/backups), or one made before an update (update-backups).
+fs::path backupFolder(const std::string& name) {
+    if(std::regex_match(name, kUpdateStamp))
+        return fs::path(HostPaths::root()) / "update-backups" / name;
+    return fs::path(HostPaths::root()) / "saves" / "backups" / name;
+}
+
 std::string readAll(const fs::path& p) {
     std::ifstream f(p, std::ios::binary);
     std::stringstream ss;
@@ -242,6 +256,12 @@ std::vector<Backup> backups() {
     for(auto& e : fs::directory_iterator(dir, ec))
         if(e.is_directory() && std::regex_match(e.path().filename().string(), kStamp))
             out.push_back({e.path().filename().string(), sizeOf(e.path())});
+    dir = HostPaths::root() + "update-backups";
+    for(auto& e : fs::directory_iterator(dir, ec)) {
+        std::string n = e.path().filename().string();
+        if(e.is_directory() && std::regex_match(n, kUpdateStamp))
+            out.push_back({n, sizeOf(e.path())});
+    }
     std::sort(out.begin(), out.end(), [](const Backup& a, const Backup& b) { return a.name > b.name; });
     return out;
 }
@@ -262,12 +282,42 @@ std::set<std::string> playersIn(const fs::path& saves) {
 
 }  // namespace
 
+namespace {
+int formatIn(const fs::path& saves) {
+    std::string text = readAll(saves / ".thumbsons-format");
+    return text.empty() ? 1 : std::max(1, atoi(text.c_str()));
+}
+}  // namespace
+
+int townFormat() {
+    return formatIn(fs::path(HostPaths::root()) / "saves");
+}
+
+bool newestReadable(Backup& backup) {
+    std::string gap;
+    for(auto& b : backups())
+        if(formatIn(backupFolder(b.name)) <= kTownFormat && Saves::complete(backupFolder(b.name).string(), gap)) {
+            backup = b;
+            return true;
+        }
+    return false;
+}
+
 bool restore(const std::string& name, std::string& error) {
     fs::path saves = HostPaths::root() + "saves";
-    fs::path from = saves / "backups" / name;
+    fs::path from = backupFolder(name);
     std::error_code ec;
-    if(!std::regex_match(name, kStamp) || !fs::is_directory(from, ec)) {
+    if(!(std::regex_match(name, kStamp) || std::regex_match(name, kUpdateStamp)) || !fs::is_directory(from, ec)) {
         error = "There's no backup called " + name;
+        return false;
+    }
+    if(formatIn(from) > kTownFormat) {
+        error = "A newer version of The Thumbsons made the backup " + name + ". Nothing was changed.";
+        return false;
+    }
+    std::string gap;
+    if(!Saves::complete(from.string(), gap)) {
+        error = "The backup " + name + " isn't whole: " + gap + ". Nothing was changed. Choose another one.";
         return false;
     }
     // Copy the backup out first (backing up the town can push the oldest backup out), beside the saves folder so it
@@ -286,7 +336,12 @@ bool restore(const std::string& name, std::string& error) {
                 (copyError ? " (" + copyError.message() + ")" : std::string(" (it has no users.db)"));
         return false;
     }
-    Saves::backup("before restoring a backup");
+    std::string problem;
+    if(!Saves::backup("before restoring a backup", problem)) {
+        fs::remove_all(incoming, ec);
+        error = notBackedUp(problem);
+        return false;
+    }
     fs::create_directories(outgoing / kGameSave, ec);
     fs::path game = gameSaveDir();
     std::vector<fs::path> moved, placed;
@@ -764,7 +819,11 @@ bool importTown(bool& waiting, std::string& error) {
         return false;
     }
     bool withDonuts = fs::is_regular_file(stagedDonuts, ec);
-    Saves::backup("before importing a town");
+    std::string problem;
+    if(!Saves::backup("before importing a town", problem)) {
+        error = notBackedUp(problem);
+        return false;
+    }
     if(towns.empty()) {
         // Before the first session: the server makes them the new player's when the game first asks.
         waiting = true;
@@ -847,7 +906,11 @@ bool switchTown(OtherTown& town, std::string& error) {
     if(!serverStopped(error))
         return false;
     std::vector<std::string> towns = playerTowns();
-    Saves::backup("before switching to the other town");
+    std::string problem;
+    if(!Saves::backup("before switching to the other town", problem)) {
+        error = notBackedUp(problem);
+        return false;
+    }
     nlohmann::json j = playersTool("switch", error);
     if(!j.is_object() || !j.value("ok", false)) {
         if(j.is_object())
@@ -1208,7 +1271,12 @@ bool applyMods(const ModBatch& batch, std::string& summary, std::string& error) 
         what.push_back("clear all junk");
     if(batch.skipHours)
         what.push_back(describeSkip(batch.skipHours));
-    Saves::backup(("before mod: " + joined(what)).c_str());
+    std::string problem;
+    if(!Saves::backup(("before mod: " + joined(what)).c_str(), problem)) {
+        summary = joined(said);
+        error = notBackedUp(problem);
+        return false;
+    }
     // One Undo for all of it: each step is kept as soon as it's made, so a later step's failure leaves the ones made
     // undoable.
     nlohmann::json record = {{"what", joined(what)}, {"id", id}, {"steps", nlohmann::json::array()}};
@@ -1274,7 +1342,11 @@ bool undoMod(std::string& summary, std::string& error) {
                 " Restore the backup made before it instead (Manage The Thumbsons: \"before mod: " + what + "\").";
         return false;
     }
-    Saves::backup(("before undoing: " + what).c_str());
+    std::string problem;
+    if(!Saves::backup(("before undoing: " + what).c_str(), problem)) {
+        error = notBackedUp(problem);
+        return false;
+    }
     // Last step first. Each one undone leaves the record, so a failure part way leaves only what's still to undo.
     while(!last["steps"].empty()) {
         nlohmann::json step = last["steps"].back(), j;
@@ -1479,8 +1551,8 @@ std::string runRequested(std::string& failed, std::string& why) {
     case Pending::NONE:
         return "";
     case Pending::RESTORE:
-        return restore(p.backup, error) ? "Restored the town from backups/" + p.backup
-                                        : couldnt("The town wasn't restored", "Couldn't restore backups/" + p.backup + ": ");
+        return restore(p.backup, error) ? "Restored the town from the backup " + p.backup
+                                        : couldnt("The town wasn't restored", "Couldn't restore the backup " + p.backup + ": ");
     case Pending::IMPORT_TOWN: {
         bool waiting = false;
         return importTown(waiting, error) ? std::string("Imported a town") +

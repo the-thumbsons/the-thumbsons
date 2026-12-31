@@ -33,9 +33,11 @@
 #include "test_script.h"
 #include "setup/setup.h"
 #include "settings.h"
+#include "updater.h"
 #include "language.h"
 #include "manage.h"
 #include <nlohmann/json.hpp>
+#include <CoreFoundation/CoreFoundation.h>
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
@@ -113,6 +115,14 @@ struct Args {
     std::string skipAhead;         // move the town's times this many hours along (the same way); then exit
     bool finishAll = false;        // the same, a week: everything building or waiting is done
     bool undoMod = false;          // undo the last mod (the same way); then exit
+    bool backUp = false;           // back the town up now (the same way); then exit
+    bool canOpen = false;          // say whether this version opens the towns here, as JSON (updater.h); then exit
+    bool checkUpdate = false;      // ask the release page for a new version, then exit
+    bool tryUpdate = false;        // download it and check everything, replacing nothing; then exit
+    bool updateNow = false;        // update as the launcher's button does, without a window
+    bool goBack = false;           // the version before, the same way
+    std::string testUpdateWindow;  // testing: PNG prefix; the launcher unseen, its Update button pressed for real
+    bool quitWhenOpen = false;     // testing: the launcher opens unseen, then closes
     std::string player;            // which player's town the mods are for (when there's more than one)
     std::string unknown;           // an option this doesn't know, or one missing its value: said, then exit
 };
@@ -189,6 +199,22 @@ Args parseArgs(int argc, char** argv) {
             a.skipAhead = argv[++i];  // checked below
         } else if(s == "--finish-all") {
             a.finishAll = true;
+        } else if(s == "--back-up") {
+            a.backUp = true;
+        } else if(s == "--can-open") {
+            a.canOpen = true;
+        } else if(s == "--check-update") {
+            a.checkUpdate = true;
+        } else if(s == "--try-update") {
+            a.tryUpdate = true;
+        } else if(s == "--update-now") {
+            a.updateNow = true;
+        } else if(s == "--go-back") {
+            a.goBack = true;
+        } else if(s == "--test-update-window" && i + 1 < argc) {
+            a.testUpdateWindow = argv[++i];
+        } else if(s == "--quit-when-open") {
+            a.quitWhenOpen = true;
         } else if(s == "--undo-mod") {
             a.undoMod = true;
         } else if(s == "--player" && i + 1 < argc) {
@@ -429,6 +455,37 @@ int main(int argc, char** argv) {
         printf("Wrote %s, with keys, tokens and device IDs taken out.\n", args.saveLog.c_str());
         return 0;
     }
+    if(args.canOpen) {
+        bool ok = false;
+        printf("%s\n", Updater::canOpen(ok).c_str());
+        return ok ? 0 : 1;
+    }
+    if(args.checkUpdate || args.tryUpdate) {
+        if(!Updater::available()) {
+            printf("This copy of The Thumbsons doesn't check for new versions: it wasn't made for a release.\n");
+            return 2;
+        }
+        if(args.tryUpdate) {
+            std::string said;
+            bool ok = Updater::tryUpdate(said);
+            printf("%s\n", said.c_str());
+            return ok ? 0 : 1;
+        }
+        int rc = -1;
+        Updater::check(true, [&](const Updater::Check& c) {
+            if(!c.ok)
+                printf("Couldn't check: %s.\n", c.why.c_str());
+            else if(!c.newer)
+                printf("This is %s, the latest version.\n", Updater::version().c_str());
+            else
+                printf("%s is out (this is %s)%s.\n", c.release.version.c_str(), Updater::version().c_str(),
+                       c.fits ? "" : (", for macOS " + c.release.minMacOS + " and later").c_str());
+            rc = c.ok ? 0 : 1;
+        });
+        while(rc < 0)
+            CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.05, false);
+        return rc;
+    }
     // Restoring a town or setting up again needs the app quit: its server holds the town, and the game has the
     // engine open.
     auto thumbsonsRunning = [] {
@@ -446,6 +503,42 @@ int main(int argc, char** argv) {
         }
         return true;
     };
+    // A town a newer version changed the files of: this one leaves it alone.
+    const bool newerTown = Manage::townFormat() > Manage::kTownFormat;
+    const char* kNewerTown = "This town was last saved by a newer version of The Thumbsons, in a way this one can't read";
+    if(newerTown && (args.switchTown || !args.importTown.empty() || !args.testModsWindow.empty() || !args.mod.empty() ||
+                     args.clearJunk || !args.skipAhead.empty() || args.finishAll || args.undoMod)) {
+        fprintf(stderr, "%s. Nothing was changed.\n", kNewerTown);
+        return 1;
+    }
+    if(args.backUp) {
+        if(thumbsonsRunning())
+            return 1;
+        std::string problem;
+        if(!Saves::backup("from the command line", problem)) {
+            fprintf(stderr, "Couldn't back up the town: %s.\n", problem.c_str());
+            return 1;
+        }
+        printf("The town is backed up.\n");
+        return 0;
+    }
+    if(args.updateNow || args.goBack) {
+        if(!Updater::available()) {
+            printf("This copy of The Thumbsons doesn't update itself: it wasn't made for a release.\n");
+            return 2;
+        }
+        if(!HostPaths::lockData(10)) {
+            fprintf(stderr, "Quit The Thumbsons first: it's open.\n");
+            return 1;
+        }
+        std::string said;
+        bool ok = Updater::runNow(args.goBack, said);
+        printf("%s\n", said.c_str());
+        fflush(stdout);
+        if(ok)
+            Updater::reopenAndWatch(args.quitWhenOpen ? std::vector<std::string>{"--quit-when-open"} : std::vector<std::string>{});
+        return ok ? 0 : 1;
+    }
     if(args.setUpAgain) {
         if(thumbsonsRunning())
             return 1;
@@ -466,7 +559,7 @@ int main(int argc, char** argv) {
             fprintf(stderr, "Couldn't restore: %s\n", error.c_str());
             return 1;
         }
-        printf("Restored the town from backups/%s. The town as it was is kept as another backup.\n", args.restoreBackup.c_str());
+        printf("Restored the town from the backup %s. The town as it was is kept as another backup.\n", args.restoreBackup.c_str());
         return 0;
     }
     if(args.switchTown) {
@@ -716,6 +809,40 @@ int main(int argc, char** argv) {
     bool interactive = (!args.probe && args.script.empty() && args.showPage.empty() && args.testVideo.empty()) ||
                        getenv("THUMBSONS_TEST_SETUP_DROP") || getenv("THUMBSONS_TEST_LAUNCHER");
     bool launched = false;  // the launcher was shown, and Play pressed
+    const bool unseen = args.quitWhenOpen || !args.testUpdateWindow.empty();  // a test: no window waits for anyone
+    const std::vector<std::string> again = unseen ? std::vector<std::string>{"--quit-when-open"} : std::vector<std::string>{};
+    if(interactive) {
+        // One copy at a time: two could each think the town is at rest.
+        if(!HostPaths::lockData(10)) {
+            Log::warn(TAG, "Another copy is open on this data folder: not opening");
+            if(unseen)
+                return 3;
+            try {
+                GlesBridge::initVideo();
+            } catch(std::exception&) {
+                return 1;
+            }
+            MacUI::alert("The Thumbsons is already open", "Another copy of it is using your town. Quit that one first.", {"OK"});
+            return 0;
+        }
+        MacUI::testLauncherUnseen(args.quitWhenOpen, args.testUpdateWindow);
+        Updater::starting();
+    }
+    if(newerTown) {
+        Log::warn(TAG, "%s", kNewerTown);
+        if(!interactive) {
+            fprintf(stderr, "%s.\n", kNewerTown);
+            return 4;
+        }
+        try {
+            GlesBridge::initVideo();
+        } catch(std::exception& e) {
+            Log::error(TAG, "%s", e.what());
+            return 1;
+        }
+        if(!MacUI::newerTown())
+            return 0;
+    }
     if(std::string need = Setup::missing(); !need.empty()) {
         std::error_code ec;
         bool rebuilt = false;
@@ -736,6 +863,7 @@ int main(int argc, char** argv) {
                 return 1;
             }
             if(!MacUI::runLauncher(false)) {
+                Updater::reopenAndWatch(again);
                 Log::info(TAG, "Launcher closed without setting up");
                 return 0;
             }
@@ -757,6 +885,7 @@ int main(int argc, char** argv) {
             return 1;
         }
         if(!MacUI::runLauncher(true)) {
+            Updater::reopenAndWatch(again);
             Log::info(TAG, "Launcher closed without playing");
             return 0;
         }
@@ -792,7 +921,18 @@ int main(int argc, char** argv) {
 
     // The town at rest (server not running yet): back it up, then start the built-in server. It loads in
     // parallel with the engine; the game's first request waits for it below.
-    Saves::backup("before playing");
+    if(std::string problem; !Saves::backup("before playing", problem) && interactive) {
+        // They choose: this session would have nothing to go back to.
+        if(MacUI::alert("Your town couldn't be backed up",
+                        "The Thumbsons backs up your town before every session, and this time it couldn't: " + problem +
+                            ".\n\nYour town hasn't been changed. Free some space on this Mac and open The Thumbsons again, "
+                            "or play without a new backup.",
+                        {"Quit", "Play Anyway"}) != 1) {
+            Log::info(TAG, "Not playing without a backup");
+            return 0;
+        }
+        Log::warn(TAG, "Playing without a new backup, as the player chose");
+    }
     const long long sessionStart = (long long)time(nullptr);
     // While a new setup's downloads are on, the content folder is counted now and at quit (see the end of main).
     const long long contentAtStart = Settings::contentDownloadsForFirstSession() ? Manage::content().packages : -1;
@@ -1612,8 +1752,9 @@ int main(int argc, char** argv) {
     // (With a server that died for good there's still a town to back up, as it was last saved.)
     bool ownServer = Backend::owned(), hadServer = Backend::launched();
     Backend::stop();
+    std::string notBackedUp;
     if(hadServer)
-        Saves::backup("after playing");
+        Saves::backup("after playing", notBackedUp);
     // A new setup's downloads switch off after a session in which the town was saved and nothing new had to be
     // downloaded: then the game has its content. (The game can save the town before its content download is done,
     // so a saved town alone doesn't say that; nor does a session offline, when what was missing couldn't come.)
@@ -1626,6 +1767,8 @@ int main(int argc, char** argv) {
     std::string failed, why;
     if(std::string done = Manage::runRequested(failed, why); !done.empty())
         Log::info(TAG, "%s", done.c_str());
+    if(!notBackedUp.empty())
+        tell("Your town couldn't be backed up", "Your town is saved, but there's no new backup of it: " + notBackedUp + ".", {"OK"});
     if(!failed.empty())
         tell(failed, why, {"OK"});
     Manage::reopenIfRequested();

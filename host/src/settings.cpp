@@ -89,6 +89,18 @@ bool setLanguage(const std::string& code, std::string& error) {
     return save(j, error);
 }
 
+bool updateChecks() {
+    auto j = load();
+    auto it = j.find("updateChecks");
+    return it == j.end() || !it->is_boolean() || it->get<bool>();
+}
+
+bool setUpdateChecks(bool on, std::string& error) {
+    auto j = load();
+    j["updateChecks"] = on;
+    return save(j, error);
+}
+
 Events events() {
     auto j = load();
     Events e;

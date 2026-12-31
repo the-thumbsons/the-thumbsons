@@ -57,6 +57,26 @@ it, a test uses your real data folder, and your town.
 - **Town files:** `node --test host/tests/town_formats.test.mjs` (also in `make_app.sh`): towns plain, with the
   game's header, with a header whose length is wrong, gzipped, cut short, random bytes, empty and over 10 MB; donuts
   files plain and with the header; and what the server does with an imported town.
+- **Saving the town:** `node --test host/tests/save_town.test.mjs` (also in `make_app.sh`): killed 20 times in the middle
+  of writing, and the server killed in the middle of the game's saves, the town must be one whole version; when it can't
+  be written, the game is told and the last saved town stays; an empty or cut-off save is refused.
+- **Backups:** `host/tests/backups.sh [<host>]`, on copies of a data folder with a town: a backup is the town, byte for
+  byte; the newest 20 are kept, and those from before an update always; with a locked folder, a file that can't be read
+  or a full disk, it says why, every older backup stays, no half one is left, and mods and Restore don't go ahead; a
+  backup that's cut short is made again, and Restore refuses it.
+- **Updating:** `host/tests/update.sh [<app>] [group...]`, on copies of the app and of a data folder with a town, against a
+  made-up release page on this Mac. After every case the town must be the same byte for byte, and a whole app must open.
+  - `normal`: the launcher's own Update button; the new version tells the player; going back; updating again; the check
+    switched off asks nothing; a new player with no town. The requests must say nothing about the player.
+  - `downloads`: cut off, changed by a byte, too long, too short, signed with another key, an edited or garbled
+    `update.json`, an older version, another app, a damaged one, one for a newer macOS, page errors, offline
+  - `killed`: the app killed at every stage, just before and just after the swap too, then updating again
+  - `broken`: new versions that crash, close at once, never finish opening, or read the town wrong
+  - `places`: a locked folder, the disk image, a copy macOS runs from a temporary place, a disk that's too full, two copies
+    open, Cancel, a second click, closing the window, a town from a newer version, a copy built by hand
+  - `game`: with something on the save server's port; then update, play and save twice
+
+  The groups can run side by side (about three minutes), but `game` only by itself: it plays, with the app not running.
 - **Originality:** `tools/analysis/overlap.sh --strict` lists the lines of our code that also appear in
   mcpelauncher's. A block of 3 or more must sit under an "Origin:" note.
 - **The app's build:** `host/package/make_app.sh` stops if any program or library in the app needs a macOS newer
@@ -102,6 +122,7 @@ it, a test uses your real data folder, and your town.
 | `first_town.script` | A whole first launch: the content download, the title screen, then the new town |
 | `port_check.sh` | The save server's port: free, the app's own server (reused), and any other program (the game doesn't start) |
 | `relaunch.script` | The next launch: the town it made loads from the built-in server |
+| `update_play.script` | After an update (`update.sh`, the group `game`): into the town, a picture of it, then quit, which saves it |
 | `server_check.script` | The game logs in to the built-in server and loads the town (no frames) |
 | `movies.script` | Movies inside the game, and keys and clicks while one plays |
 | `explore_tutorial.script` | The tutorial and the camera, a frame after each action |
@@ -141,6 +162,28 @@ and the server's log shows it loaded and saved.
 
 Quit The Thumbsons before any test that plays: a copy of the app that starts a game uses whatever server already
 answers on port 4242, a test's too.
+
+## Tested for 1.2.0 (December 31, 2026)
+On the same Mac (M2, macOS 27.3). The suites ran on the program in the disk image; `mods.sh --play` needs a development
+build, and ran on the same code.
+- **Updating:** `update.sh`, from the same program called 0.9.0 to the app in the disk image: 302 checks (`normal` 39,
+  `downloads` 90, `killed` 47, `broken` 48, `places` 57, `game` 21). The town was the same byte for byte after every
+  update, failed or not. Then the game went into it, saved it, and did so again: same level, as many buildings
+- **The real key:** the app's own code took the `update.json` signed for a release, and refused it with one number changed
+- **From GitHub itself:** the app's own code downloaded the published 1.1.1 disk image whole, and refused it, because it
+  isn't what the made-up `update.json` promised
+- **Saving the town:** killed 20 times in the middle of writing, the town was whole every time. The way 1.1.1 wrote it left
+  half a town 12 times of 20
+- **Suites:** the save server's five files (74, in `make_app.sh` with the bundled node), `backups.sh` (26), `new_player.sh`
+  with a real copy (31), `mods.sh --play` (119), `town_import.sh` (40), `setup_inputs.sh` with a real copy (21),
+  `port_check.sh` (9), `overlap.sh --strict` (no unmarked block)
+- **After Open Anyway:** a small stand-in, signed as the app is and marked as downloaded, was dragged to Applications and
+  allowed by hand. It replaced itself the way the button does, and its version 2 opened a second later, with no question
+  from macOS. Opened from its disk image instead, it asked to be moved first
+- Not tested: The Thumbsons itself updated after a browser download (the stand-in was); an update from one published version
+  to the next (1.2.0 is the first with the button); other Macs and other versions of macOS; `new_player.sh --play` (it
+  accepts EA's User Agreement)
+- the real data folder's town, checked by hash around the tests: unchanged
 
 ## Tested for 1.1.1 (December 31, 2026)
 On the same Mac (M2, macOS 27.3). The suites and the long session ran on the app from the disk image; `mods.sh --play`

@@ -60,6 +60,12 @@ std::string checkAboutWindow();
 // (deleteGameFile, after asking) turns it into the launcher a new player sees. True once they pressed Play; false if
 // they closed it.
 bool runLauncher(bool setUp);
+// Testing: the next launcher stays off the screen. It closes by itself once it's up (`quitWhenOpen`), or presses its
+// Update button, saving pictures and <updatePng>.txt, what it showed at each step.
+void testLauncherUnseen(bool quitWhenOpen, const std::string& updatePng);
+// The town was saved by a newer version, in a way this one can't read (Manage::kTownFormat): asks what to do. True if a
+// backup was put back and this version can go on; false to quit.
+bool newerTown();
 // Moves the game and its content (Manage::gameFile) into one folder, "The Thumbsons game", and that folder to the Trash.
 // Dropped on the launcher, that folder sets the game up again. Only while the game isn't running. All or nothing: after an error, every part is back
 // where it was. `trashed` is where the folder went.

@@ -694,6 +694,7 @@ std::string MacUI::checkAboutWindow() {
 #include "settings.h"
 #include "setup/setup.h"
 #include "ui_pages.h"
+#include "updater.h"
 #include <nlohmann/json.hpp>
 #include <atomic>
 #include <fstream>
@@ -804,6 +805,7 @@ nlohmann::json A(T&&... v) {
 @property(nonatomic) NSInteger result;
 @property(nonatomic) int outcome;  // the last setup: 0 none yet (or running), 1 ready, 2 failed
 @property(nonatomic, copy) void (^onMessage)(NSDictionary* message);
+@property(nonatomic, copy) void (^onLoaded)(void);
 @end
 
 @implementation ThumbsonsPanel
@@ -820,6 +822,8 @@ nlohmann::json A(T&&... v) {
 }
 - (void)webView:(WKWebView*)web didFinishNavigation:(WKNavigation*)nav {
     self.loaded = YES;
+    if(self.onLoaded)
+        self.onLoaded();
 }
 - (void)call:(NSString*)function args:(const nlohmann::json&)args {
     std::string js = std::string(function.UTF8String) + "(";
@@ -1195,6 +1199,60 @@ int importTownAnswer(NSWindow* over, const std::string& path, bool now) {
 // The launcher's Settings: Manage The Thumbsons over the launcher, the window the app menu opens once the game is up.
 // A restore or Set Up Again chosen there runs right away, since nothing is running yet; then the launcher shows what's
 // true now.
+// --- New versions (updater.h)
+
+Updater::Release g_offer;    // the version the launcher's card offers
+bool g_offerFits = true;     // it runs on this Mac's macOS
+bool g_goBack = false;       // Settings, over the launcher: go back to the version before
+std::string g_updateStep;    // for tests: what the update is doing...
+std::string g_updateFailed;  // ...and why it didn't go in
+
+void offerUpdate(ThumbsonsPanel* p, const Updater::Check& c) {
+    if(!c.ok || !c.newer)
+        return;
+    g_offer = c.release;
+    g_offerFits = c.fits;
+    [p call:@"offer" args:A(nlohmann::json({{"version", c.release.version}, {"notes", c.release.notes}, {"fits", c.fits},
+                                            {"minMacOS", c.release.minMacOS}}))];
+}
+
+// The launcher's page is up: what came of an update, then whether there's a newer version.
+void lookForUpdates(ThumbsonsPanel* p) {
+    if(std::string news = Updater::launcherUp(); !news.empty())
+        [p call:@"news" args:A(nlohmann::json::parse(news))];
+    if(!Updater::available() || !Settings::updateChecks())
+        return;
+    __weak ThumbsonsPanel* weak = p;
+    Updater::check(false, [weak](const Updater::Check& c) { offerUpdate(weak, c); });
+}
+
+void runUpdate(ThumbsonsPanel* p, bool back) {
+    if(p.busy || (!back && (g_offer.version.empty() || !g_offerFits)))
+        return;
+    p.busy = YES;
+    std::string to = back ? Updater::previousVersion() : g_offer.version;
+    g_updateFailed.clear();
+    auto progress = [p](const std::string& step, double fraction, bool canCancel) {
+        g_updateStep = step;
+        [p call:@"progress" args:A(step, fraction, canCancel)];
+    };
+    auto done = [p, back, to](const Updater::Outcome& o) {
+        p.busy = NO;
+        g_updateStep.clear();
+        if(o.ok) {
+            [p finish:3];  // the host opens the new version (Updater::reopenAndWatch)
+            return;
+        }
+        g_updateFailed = o.cancelled ? "cancelled" : o.why;
+        [p call:@"notUpdated" args:A(nlohmann::json({{"version", to}, {"back", back}, {"why", o.why}, {"opened", o.opened},
+                                                     {"cancelled", o.cancelled}}))];
+    };
+    if(back)
+        Updater::goBack(progress, done);
+    else
+        Updater::install(g_offer, progress, done);
+}
+
 int g_settingsRuns = 0;  // for tests: how many times the launcher's Settings came back
 void settingsFromLauncher(ThumbsonsPanel* p) {
     g_manageFromLauncher = true;
@@ -1210,6 +1268,11 @@ void settingsFromLauncher(ThumbsonsPanel* p) {
     g_settingsRuns++;
     if(Setup::missing().empty()) {
         [p call:@"refresh" args:A(manageState())];
+        if(!g_offer.version.empty() && !g_goBack)  // Check Now may have found it
+            [p call:@"offer" args:A(nlohmann::json({{"version", g_offer.version}, {"notes", g_offer.notes}, {"fits", g_offerFits},
+                                                    {"minMacOS", g_offer.minMacOS}}))];
+        if(std::exchange(g_goBack, false))
+            runUpdate(p, true);
         return;
     }
     __weak ThumbsonsPanel* weak = p;
@@ -1290,6 +1353,12 @@ ThumbsonsPanel* launcherPanel(bool offscreen, bool setUp) {
           deleteGameFromLauncher(panel);
       } else if(what == "settings" && !panel.busy) {
           settingsFromLauncher(panel);
+      } else if(what == "update") {
+          runUpdate(panel, false);
+      } else if(what == "cancelupdate") {
+          Updater::cancel();
+      } else if(what == "downloadpage" && !Updater::page().empty()) {
+          [[NSWorkspace sharedWorkspace] openURL:[NSURL URLWithString:ns(Updater::page())]];
       } else if(what == "mods" && !panel.busy) {
           MacUI::showMods(false);
           [panel call:@"refresh" args:A(manageState())];
@@ -1359,6 +1428,9 @@ nlohmann::json manageState() {
               {"downloads", Settings::contentDownloads()}, {"firstSession", Settings::contentDownloadsForFirstSession()}}},
             {"setup", setupSummary()},
             {"gameFile", {{"bytes", Manage::gameFile().bytes}}},
+            {"updates",
+             {{"version", Updater::available() ? Updater::version() : ""}, {"checks", Settings::updateChecks()},
+              {"previous", Updater::previousVersion()}, {"here", g_manageFromLauncher}}},
             {"event", eventLine()}};
 }
 
@@ -1379,11 +1451,14 @@ ThumbsonsPanel* managePanel(bool offscreen) {
       if(what == "backup") {
           size_t before = Manage::backups().size();
           std::string newest = before ? Manage::backups()[0].name : "";
-          Saves::backup("from Manage The Thumbsons");
+          std::string problem;
+          bool ok = Saves::backup("from Manage The Thumbsons", problem);
           auto now = Manage::backups();
           bool made = !now.empty() && now[0].name != newest;
           [panel call:@"render" args:A(manageState())];
-          [panel call:@"noted" args:A("backupNote", made ? "Backed up." : "Nothing changed since the last backup.")];
+          [panel call:@"noted" args:A("backupNote", !ok    ? "Couldn't back up: " + problem + "."
+                                                    : made ? std::string("Backed up.")
+                                                           : std::string("Nothing changed since the last backup."))];
       } else if(what == "restore") {
           std::string name = str(m[@"name"]);
           bool known = false;
@@ -1431,6 +1506,27 @@ ThumbsonsPanel* managePanel(bool offscreen) {
           bool on = [m[@"on"] respondsToSelector:@selector(boolValue)] && [m[@"on"] boolValue];
           Settings::setContentDownloads(on, error);
           [panel call:@"render" args:A(manageState())];
+      } else if(what == "updatechecks") {
+          Settings::setUpdateChecks([m[@"on"] respondsToSelector:@selector(boolValue)] && [m[@"on"] boolValue], error);
+          [panel call:@"render" args:A(manageState())];
+      } else if(what == "checkupdate" && g_manageFromLauncher) {
+          Updater::check(true, [weak](const Updater::Check& c) {
+              if(c.ok && c.newer && c.fits)
+                  g_offer = c.release, g_offerFits = true;
+              [weak call:@"checked" args:A(!c.ok      ? "Couldn't check: " + c.why
+                                           : !c.newer ? "You have the latest version, " + Updater::version()
+                                           : c.fits   ? c.release.version + " is out: press Done, then Update"
+                                                      : c.release.version + " is out, for macOS " + c.release.minMacOS + " and later")];
+          });
+      } else if(what == "goback" && g_manageFromLauncher) {
+          std::string to = Updater::previousVersion();
+          if(!to.empty() && confirm(panel.window, "Go back to " + to + "?",
+                                    "The version you had before takes this one's place, and The Thumbsons opens again. Your town "
+                                    "stays, and is backed up first. You can update again afterwards.",
+                                    "Go Back")) {
+              g_goBack = true;
+              [panel finish:0];
+          }
       } else if(what == "language") {
           Language::choose(str(m[@"code"]), error);
           [panel call:@"render" args:A(manageState())];
@@ -1639,6 +1735,113 @@ bool testDrop(ThumbsonsPanel* p, NSString* file) {
 }
 }  // namespace
 
+namespace {
+// Testing (host/tests/update.sh): the launcher with its window kept off the screen. It closes once it's up and an update's
+// leftovers are cleared away; or presses its Update button as a player does, with pictures and notes of what it shows.
+bool g_quitWhenOpen = false;
+std::string g_updatePng;
+
+NSTimer* driveUnseen(ThumbsonsPanel* p) {
+    p.window.alphaValue = 0;
+    p.window.ignoresMouseEvents = YES;
+    __block int stage = 0, ticks = 0;
+    __block bool working = false;
+    std::string prefix = g_updatePng;
+    std::string want = getenv("THUMBSONS_TEST_UPDATE_DO") ? getenv("THUMBSONS_TEST_UPDATE_DO") : "";
+    auto note = [p, prefix](const char* name) {
+        snapshotTo(p, prefix + "-" + name + ".png");
+        __block std::string text;
+        __block BOOL done = NO;
+        [p.web evaluateJavaScript:@"($('notice').hidden ? '(no card)' : $('notice').innerText.replace(/\\s*\\n\\s*/g, ' | ')) + ' || ' + $('status').textContent + ' || ' + $('main').textContent + ($('main').disabled ? ' (off)' : '')"
+                completionHandler:^(id v, NSError*) {
+                  text = str(v);
+                  done = YES;
+                }];
+        spinUntil(^BOOL { return done; }, 5);
+        std::ofstream(prefix + ".txt", std::ios::app) << name << ": " << text << "\n";
+    };
+    NSTimer* t = [NSTimer timerWithTimeInterval:0.05
+                                        repeats:YES
+                                          block:^(NSTimer* timer) {
+                                            if(working || !p.loaded)
+                                                return;
+                                            working = true;
+                                            ticks++;
+                                            if(prefix.empty()) {
+                                                if(ticks > 5 && !Updater::tidying()) {
+                                                    // What a player would read now: the log has it, for the tests.
+                                                    snapshotTo(p, HostPaths::logsDir() + "launcher.png");
+                                                    __block BOOL read = NO;
+                                                    [p.web evaluateJavaScript:@"$('notice').hidden ? '(no card)' : $('notice').innerText.replace(/\\s*\\n\\s*/g, ' | ')"
+                                                            completionHandler:^(id v, NSError*) {
+                                                              Log::info("UI", "The launcher's card: %s", str(v).c_str());
+                                                              read = YES;
+                                                            }];
+                                                    spinUntil(^BOOL { return read; }, 5);
+                                                    [p finish:0];
+                                                }
+                                            } else if(stage == 0 && (!g_offer.version.empty() || ticks > 400)) {
+                                                spinUntil(^BOOL { return NO; }, 0.3);
+                                                note("offer");
+                                                stage = 1;
+                                                if(g_offer.version.empty())
+                                                    [p finish:0];
+                                                else
+                                                    [p.web evaluateJavaScript:want == "twice" ? @"$('update').click(); $('update').click()" : @"$('update').click()"
+                                                            completionHandler:nil];
+                                            } else if(stage == 1 && g_updateStep.rfind("Downloading", 0) == 0) {
+                                                stage = 2;
+                                                note("downloading");
+                                                if(want == "cancel")
+                                                    [p.web evaluateJavaScript:@"$('cancelUpdate').click()" completionHandler:nil];
+                                                if(want == "close")
+                                                    [p.window close];
+                                            } else if(stage >= 1 && !g_updateFailed.empty()) {
+                                                spinUntil(^BOOL { return NO; }, 0.2);
+                                                note("failed");
+                                                [p finish:0];
+                                            }
+                                            working = false;
+                                          }];
+    [[NSRunLoop mainRunLoop] addTimer:t forMode:NSRunLoopCommonModes];
+    return t;
+}
+}  // namespace
+
+void MacUI::testLauncherUnseen(bool quitWhenOpen, const std::string& updatePng) {
+    g_quitWhenOpen = quitWhenOpen;
+    g_updatePng = updatePng;
+}
+
+bool MacUI::newerTown() {
+    std::string page = Updater::page();
+    Manage::Backup backup;
+    bool have = Manage::newestReadable(backup);
+    std::vector<std::string> buttons;
+    if(!page.empty())
+        buttons.push_back("Open the Download Page");
+    if(have)
+        buttons.push_back("Restore the Backup");
+    buttons.push_back("Quit");
+    int i = alert("Your town is from a newer version",
+                  "A newer version of The Thumbsons saved your town, and this one can't read it. Nothing has been changed: the "
+                  "newer version still opens it." +
+                      (have ? "\n\nOr this version can go back to the backup from " + backupWhen(backup.name) +
+                                  ". Your town as it is now is kept as another backup, for the newer version."
+                            : std::string()),
+                  buttons);
+    std::string chose = i >= 0 && i < (int)buttons.size() ? buttons[i] : "Quit";
+    if(chose == "Open the Download Page")
+        [[NSWorkspace sharedWorkspace] openURL:[NSURL URLWithString:ns(page)]];
+    if(chose != "Restore the Backup")
+        return false;
+    std::string error;
+    if(Manage::restore(backup.name, error))
+        return true;
+    alert("The town wasn't restored", error, {"OK"});
+    return false;
+}
+
 bool MacUI::runLauncher(bool setUp) {
     @autoreleasepool {
         ThumbsonsPanel* p = launcherPanel(false, setUp);
@@ -1689,9 +1892,19 @@ bool MacUI::runLauncher(bool setUp) {
                                              }];
             [[NSRunLoop mainRunLoop] addTimer:drive forMode:NSRunLoopCommonModes];
         }
+        __weak ThumbsonsPanel* weak = p;
+        p.onLoaded = ^{
+          lookForUpdates(weak);
+        };
+        NSTimer* unseen = g_quitWhenOpen || !g_updatePng.empty() ? driveUnseen(p) : nil;
         bool ok = runPanel(p) == 1;
         [drive invalidate];
-        return ok;
+        [unseen invalidate];
+        p.onLoaded = nil;
+        // Closed during an update: it stops where it can, and isn't left running behind a game or a closed window.
+        Updater::cancel();
+        spinUntil(^BOOL { return !p.busy; }, 120);
+        return ok && !Updater::swapped();
     }
 }
 
@@ -1904,6 +2117,7 @@ std::string MacUI::testLauncherWindow(const std::string& pngPrefix) {
 std::string MacUI::testManageWindow(const std::string& pngPrefix) {
     @autoreleasepool {
         [NSApplication sharedApplication];
+        g_manageFromLauncher = true;  // with what it offers there
         ThumbsonsPanel* p = managePanel(true);
         [p.window orderFront:nil];
         spinUntil(^BOOL { return p.loaded; }, 15);
@@ -1920,7 +2134,7 @@ std::string MacUI::testManageWindow(const std::string& pngPrefix) {
                   60);
         snapshotTo(p, pngPrefix + "-checked.png");
         __block BOOL answered = NO;
-        [p.web evaluateJavaScript:@"'\\nGame language: ' + $('language').selectedOptions[0].textContent"
+        [p.web evaluateJavaScript:@"'\\nGame language: ' + $('language').selectedOptions[0].textContent + '\\n' + ($('updates').hidden ? 'No updates' : $('updates').innerText.replace(/\\n+/g, ' | '))"
                 completionHandler:^(id v, NSError*) {
                   text += str(v);
                   answered = YES;

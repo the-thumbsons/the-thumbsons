@@ -25,5 +25,9 @@ namespace HostPaths {
     // Makes a folder and those above it. False if it can't (never throws, unlike FileUtil::mkdirRecursive): what needs
     // the folder then fails with its own message.
     bool makeDir(const std::string& path);
+    // One copy of the app at a time on a data folder: whoever opens a window takes this lock (<data>/.lock) and keeps it
+    // until it quits. lockData waits up to `seconds` for a copy that's on its way out; false if it's still there.
+    bool lockData(double seconds);
+    void unlockData();
     void ensure();               // create folders; point an installed engine at the built-in server
 }

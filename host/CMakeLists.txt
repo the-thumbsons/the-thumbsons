@@ -8,6 +8,7 @@ add_executable(thumbsons-host
     src/bionic_extras.cpp
     src/gles_bridge.cpp
     src/mac_ui.mm
+    src/updater.mm
     src/backend.cpp
     src/saves.cpp
     src/test_script.cpp
@@ -29,7 +30,7 @@ foreach(line IN LISTS THUMBSONS_VERSION_LINES)
     endif()
 endforeach()
 # Native macOS dialogs (Cocoa), compiled as Objective-C++ by the C++ compiler.
-set_source_files_properties(src/mac_ui.mm PROPERTIES LANGUAGE CXX COMPILE_FLAGS "-x objective-c++ -fobjc-arc")
+set_source_files_properties(src/mac_ui.mm src/updater.mm PROPERTIES LANGUAGE CXX COMPILE_FLAGS "-x objective-c++ -fobjc-arc")
 target_include_directories(thumbsons-host PRIVATE src
     ${CMAKE_SOURCE_DIR}/minecraft-imported-symbols/include
     ${CMAKE_BINARY_DIR}/_deps/nlohmann_json_ext-src/single_include)
@@ -49,5 +50,5 @@ if(APPLE)
     target_link_libraries(thumbsons-host "-framework IOKit" "-framework CoreFoundation" "-framework Cocoa"
         "-framework Carbon" "-framework ForceFeedback" "-framework CoreVideo" "-framework CoreAudio"
         "-framework AudioToolbox" "-framework OpenAL" "-framework GameController" "-framework Metal" "-framework QuartzCore"
-        "-framework CoreHaptics" "-framework ImageIO" "-framework CoreGraphics" "-framework UniformTypeIdentifiers" "-framework AVFoundation" "-framework WebKit" "-framework CoreMedia")
+        "-framework CoreHaptics" "-framework ImageIO" "-framework CoreGraphics" "-framework UniformTypeIdentifiers" "-framework AVFoundation" "-framework WebKit" "-framework CoreMedia" "-framework Security")
 endif()

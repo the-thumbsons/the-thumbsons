@@ -28,6 +28,11 @@ bool finishedSession(bool hasContent);
 std::string language();
 bool setLanguage(const std::string& code, std::string& error);
 
+// Whether the launcher asks the release page for a new version when it opens (updater.h). On unless the player switches
+// it off; a copy that wasn't made for a release never asks.
+bool updateChecks();
+bool setUpdateChecks(bool on, std::string& error);
+
 // Which event the game plays (the built-in server's thumbsons-events.js chooses by these): "auto" (by today's date,
 // the default), "off" (the real date), "pinned" to one event (its id in the server's calendar) from `pinnedAt`
 // (milliseconds since 1970, when the player chose it) until it's over, or again and again with `repeat`; or "date",

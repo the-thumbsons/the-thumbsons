@@ -26,6 +26,18 @@ OLDER_BUNDLE_ID="local.springfield.app"
 NODE="${THUMBSONS_NODE:-$HOME/.local/node/bin/node}"
 . "$ROOT/deps/versions.env"   # APP_VERSION and APP_BUILD
 MIN_MACOS="13.0"              # the oldest macOS the app runs on; the build targets it (deps/versions.env)
+# Only a release looks for new versions (host/src/updater.h): THUMBSONS_RELEASE=1 gives the app the release page's
+# address and the public half of the key updates are signed with. A copy you build yourself has neither: it never asks,
+# and an update never replaces it.
+RELEASE="${THUMBSONS_RELEASE:-0}"
+RELEASES="https://github.com/the-thumbsons/the-thumbsons/releases"
+UPDATE_KEYS=""
+if [ "$RELEASE" = 1 ]; then
+    UPDATE_KEYS="    <key>ThumbsonsUpdateFeed</key><string>$RELEASES/latest/download/update.json</string>
+    <key>ThumbsonsUpdateKey</key><string>$(tr -d '\n' < "$HERE/update-key.txt")</string>
+    <key>ThumbsonsReleasePage</key><string>$RELEASES/latest</string>
+"
+fi
 IDENTITY="${SIGN_IDENTITY:--}"  # a "Developer ID Application" identity, or - for ad hoc
 
 step() { printf '\n== %s\n' "$*"; }
@@ -70,6 +82,7 @@ echo "server: $(du -sh "$SERVER" | cut -f1)"
 # The app's own node runs the app's own server against a stand-in content server: nothing leaves this Mac.
 THUMBSONS_SERVER_DIR="$SERVER" "$APP/Contents/Helpers/node" --test "$ROOT/host/tests/server_content.test.mjs" \
     "$ROOT/host/tests/server_events.test.mjs" "$ROOT/host/tests/town_formats.test.mjs" "$ROOT/host/tests/clear_junk.test.mjs" \
+    "$ROOT/host/tests/save_town.test.mjs" \
     > "$OUT/server-test.log" 2>&1 || { tail -30 "$OUT/server-test.log" >&2; echo "error: the bundled server failed its tests" >&2; exit 1; }
 echo "server tests: $(grep -E '^# pass' "$OUT/server-test.log" | cut -c3-)"
 
@@ -114,10 +127,11 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     <key>NSHighResolutionCapable</key><true/>
     <key>NSHumanReadableCopyright</key><string>The Thumbsons contributors. GPL-3.0. Not affiliated with EA, Fox or Disney.</string>
     <key>NSPrincipalClass</key><string>NSApplication</string>
-</dict>
+${UPDATE_KEYS}</dict>
 </plist>
 PLIST
 plutil -lint "$APP/Contents/Info.plist"
+echo "looks for new versions: $([ "$RELEASE" = 1 ] && echo yes || echo "no (THUMBSONS_RELEASE=1 makes a release)")"
 
 step "Checking what the app needs"
 # Every program and library in the app must run on macOS $MIN_MACOS and load only what's in the app or in macOS

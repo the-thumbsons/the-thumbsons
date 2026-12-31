@@ -22,7 +22,8 @@ the Trash works too), and the content downloads again.
 
 ## Your town
 Your town is saved in `~/Library/Application Support/The Thumbsons/`, the data folder. It's backed up before and
-after each session, and the 20 newest backups are kept.
+after each session, and the 20 newest backups are kept. A backup counts only once every file in it is the same as the
+town's: if one can't be finished (a full disk, say), you're told, and the ones before it stay.
 
 **Settings**, at the top right of the launcher, opens Manage The Thumbsons, a window where you can (while you play,
 it's in the app menu, Cmd+,):
@@ -33,6 +34,7 @@ it's in the app menu, Cmd+,):
 - check the files: your kept game file against EA's signature and the tested engine, and what was made from it
 - set the game up again from a new copy (your town and the content stay)
 - open the data folder, and save a log for a bug report, with keys, tokens and device IDs taken out
+- see which version you have, look for a new one, switch that off, and go back to the version before (see Updating)
 
 **Importing a town.** Drop a town on the launcher, or choose Import a Town in Settings. It takes a town file: a
 `.land` (like the ones GameServer-Reborn's dashboard exports), a `.pb`, a file with no extension, the game's own
@@ -62,7 +64,33 @@ them. If they can't be fetched, the game starts in English that time. The app's 
 
 To remove The Thumbsons, quit it and drag it to the Trash. Your town, the game file and the content stay in the
 data folder until you delete that folder too. The town exists only there, so keep a copy of `saves/backups/` if
-you might come back.
+you might come back. Don't use an app that uninstalls other apps: those look for an app's data folder too, and delete
+it, town and backups included.
+
+## Updating
+Your town isn't inside the app, so replacing the app doesn't touch it. Never delete the data folder to update.
+
+**From 1.2 on, with the Update button.** When a new version is out, the launcher says so, with what's new. Nothing
+updates by itself, and Play works either way. Press Update, and The Thumbsons:
+1. backs up your town, into `update-backups/` in the data folder. These backups are never deleted for you, and Settings
+   lists them with the others ("Before updating to ...").
+2. downloads the new version from the project's page on GitHub, the same disk image as anyone downloads there, and
+   checks that it's whole and signed by The Thumbsons
+3. has the new version open a copy of your town. Its level, XP, money, donuts and buildings must come out the same.
+4. swaps the two apps in one step, and opens the new one. If the new one doesn't open, the old one comes back by itself.
+
+You can cancel until the swap. If anything goes wrong, you keep the version you had, and it says why.
+
+**Going back.** The version before is kept (about 170 MB) until the next update. Settings on the launcher has Go Back,
+which backs your town up first, too. If a later version ever has to change how a town is saved, an older one won't open
+that town: it says so, and offers the newest backup it can read.
+
+**By hand** (1.1.1 and earlier, or if the button can't): quit The Thumbsons, download the new disk image, drag the app to
+Applications and choose Replace. The button can't replace the app when it's run from its disk image or from Downloads
+without having been moved, when your account can't change the folder it's in, or when there's too little space. It says so.
+
+macOS may ask once whether The Thumbsons may change apps on your Mac, because it replaces itself. A copy you build
+yourself has no Update button.
 
 ## Events and mods
 
@@ -126,8 +154,13 @@ The same from the command line, with the app not running: `--events`; `--set-eve
   nothing new had to be downloaded. Manage The Thumbsons switches them on and off. A package the content server doesn't
   have is asked for again after a day.
 
-The Thumbsons itself has no accounts, analytics or update checks. The game's own tracking calls go to the save
-server on your Mac, and no further.
+- When the launcher opens, the app asks this project's page on GitHub for one small file, `update.json`, which names
+  the latest version. It sends no ID, and nothing about you, your Mac or your town. GitHub sees your internet address, as
+  with any web page. The new version itself is downloaded only when you press Update. To switch the check off: Settings
+  on the launcher, "Look for new versions when The Thumbsons opens".
+
+The Thumbsons itself has no accounts and no analytics. The game's own tracking calls go to the save server on your Mac,
+and no further.
 
 ## How it works
 The game's own arm64 engine runs directly on the Mac's processor. mcpelauncher's Android linker loads it, and the

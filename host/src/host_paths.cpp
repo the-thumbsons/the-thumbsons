@@ -6,6 +6,8 @@
 #include <fstream>
 #include <sstream>
 #include <stdexcept>
+#include <fcntl.h>
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <climits>
 #include <unistd.h>
@@ -147,6 +149,34 @@ bool makeDir(const std::string& path) {
         fprintf(stderr, "The Thumbsons: can't make a folder: %s\n", e.what());
         return false;
     }
+}
+
+static int g_lock = -1;
+bool lockData(double seconds) {
+    if(g_lock >= 0)
+        return true;
+    makeDir(root());
+    int fd = open((root() + ".lock").c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+    if(fd < 0)
+        return true;  // a folder that can't be written to has its own message later
+    for(int tries = (int)(seconds * 10); flock(fd, LOCK_EX | LOCK_NB) != 0; tries--) {
+        if(errno != EWOULDBLOCK && errno != EINTR) {  // a disk without locks
+            close(fd);
+            return true;
+        }
+        if(tries <= 0) {
+            close(fd);
+            return false;
+        }
+        usleep(100000);
+    }
+    g_lock = fd;
+    return true;
+}
+void unlockData() {
+    if(g_lock >= 0)
+        close(g_lock);
+    g_lock = -1;
 }
 
 void ensure() {

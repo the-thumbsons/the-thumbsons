@@ -88,6 +88,17 @@ button.big:disabled{background:rgba(255,255,255,.13);color:rgba(255,255,255,.55)
 .bar .help .buttons{margin-top:6px}
 .bar .help .small{display:block;margin-top:6px}
 .gear.mods{right:150px}
+.notice{position:absolute;right:44px;top:104px;width:336px;padding:16px 20px 18px;background:rgba(12,16,28,.92);-webkit-backdrop-filter:blur(18px) saturate(1.4);backdrop-filter:blur(18px) saturate(1.4);border:1px solid var(--line);border-radius:16px;box-shadow:0 18px 50px rgba(0,0,0,.32)}
+.notice h2{font-size:17px}
+.notice ul{margin:8px 0 0;padding-left:18px;color:var(--muted);font-size:12.5px}
+.notice li{margin:3px 0}
+.notice .buttons{margin-top:12px}
+button.go{background:var(--go);border-color:transparent;font-weight:600;padding:6px 18px}
+button.go:hover{background:var(--go-hi)}
+.updates{position:absolute;right:40px;top:52px;width:430px;text-align:right;font-size:12.5px;color:var(--muted)}
+.updates .buttons{justify-content:flex-end;margin-top:0}
+.updates label{justify-content:flex-end;margin-top:7px}
+.row small{display:block;color:var(--faint);font-size:11.5px}
 .mods main{position:absolute;left:40px;right:40px;top:134px;bottom:112px}
 .mods #all{display:grid;grid-template-columns:1.25fr 1fr;grid-template-rows:auto 1fr;gap:14px;height:100%}
 .mods .card.tall{grid-row:span 2}
@@ -142,6 +153,16 @@ function when(name) {
   if (!m) return name;
   const d = new Date(+m[1], m[2] - 1, +m[3], +m[4], +m[5], +m[6]);
   return d.toLocaleString('en', {weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit'});
+}
+
+// What a backup made for an update was for ("2026-12-31_18-20-05_1.2.0-to-1.2.1"), or "".
+function updateOf(name) {
+  const m = /_([\d.]+)-to-([\d.]+?)(-\d+)?$/.exec(name.slice(19));
+  if (!m) return '';
+  const a = m[1].split('.'), b = m[2].split('.');
+  let up = 0;
+  for (let i = 0; i < 3 && !up; i++) up = (+b[i] || 0) - (+a[i] || 0);
+  return up < 0 ? 'Before going back to ' + m[2] : 'Before updating to ' + m[2];
 }
 
 // The picture behind a page: one big donut, pink icing and sprinkles, on a burst of light. An original drawing, made
@@ -234,7 +255,7 @@ const char* const kSetupBody = R"HTML(
 <div id="art"></div><div class="shade"></div>
 <div class="brand"><div class="name">The Thumbsons</div></div>
 <button class="gear mods" id="mods" onclick="if (stage === 'welcome') post({do: 'mods'})" hidden><svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor" aria-hidden="true"><path d="M3 6h11v2H3zm0 5h7v2H3zm0 5h11v2H3zm14-11h2v4h2v2h-2v4h-2v-4h-2V9h2z"/></svg>Mods</button>
-<button class="gear" id="settings" onclick="if (stage !== 'working') post({do: 'settings'})"><svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M10.5 2h3l.5 3 2 .9 2.5-1.8 2.1 2.1-1.8 2.5.9 2 3 .5v3l-3 .5-.9 2 1.8 2.5-2.1 2.1-2.5-1.8-2 .9-.5 3h-3l-.5-3-2-.9-2.5 1.8-2.1-2.1 1.8-2.5-.9-2-3-.5v-3l3-.5.9-2-1.8-2.5 2.1-2.1 2.5 1.8 2-.9zM12 8.6a3.4 3.4 0 1 0 0 6.8a3.4 3.4 0 1 0 0-6.8z"/></svg>Settings</button>
+<button class="gear" id="settings" onclick="if (stage !== 'working' && stage !== 'updating') post({do: 'settings'})"><svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M10.5 2h3l.5 3 2 .9 2.5-1.8 2.1 2.1-1.8 2.5.9 2 3 .5v3l-3 .5-.9 2 1.8 2.5-2.1 2.1-2.5-1.8-2 .9-.5 3h-3l-.5-3-2-.9-2.5 1.8-2.1-2.1 1.8-2.5-.9-2-3-.5v-3l3-.5.9-2-1.8-2.5 2.1-2.1 2.5 1.8 2-.9zM12 8.6a3.4 3.4 0 1 0 0 6.8a3.4 3.4 0 1 0 0-6.8z"/></svg>Settings</button>
 <main>
 <section id="start">
   <h1>Add your game</h1>
@@ -271,6 +292,15 @@ const char* const kSetupBody = R"HTML(
   <label id="welcomeDownloads" hidden><input type="checkbox" id="downloads2" checked><span>Download the game's content (about 3 GB)</span></label>
 </section>
 </main>
+<aside class="notice" id="notice" hidden>
+  <h2 id="noticeTitle"></h2>
+  <p id="noticeText"></p>
+  <ul id="noticeList"></ul>
+  <div class="buttons"><button class="go" id="update" onclick="post({do: 'update'})">Update</button>
+    <button id="cancelUpdate" onclick="this.disabled = true; post({do: 'cancelupdate'})">Cancel</button>
+    <button id="downloadPage" onclick="post({do: 'downloadpage'})">Open the Download Page</button>
+    <button id="closeNotice" onclick="closeNotice()">OK</button></div>
+</aside>
 <div class="bar">
   <div class="info">
     <div class="status" id="status">Not installed</div>
@@ -289,8 +319,8 @@ function bar(status, track, label, enabled) {
   $('main').textContent = label;
   $('main').disabled = !enabled;
 }
-function mainButton() { if (stage === 'ready' || stage === 'welcome') play(); else if (stage !== 'working') post({do: 'choose'}); }
-function hover(on) { $('zone').classList.toggle('over', on); $('drop').classList.toggle('on', on && stage !== 'working'); }
+function mainButton() { if (stage === 'ready' || stage === 'welcome') play(); else if (stage !== 'working' && stage !== 'updating') post({do: 'choose'}); }
+function hover(on) { $('zone').classList.toggle('over', on); $('drop').classList.toggle('on', on && stage !== 'working' && stage !== 'updating'); }
 function working() {
   stage = 'working';
   show('working');
@@ -346,6 +376,60 @@ function fresh() {
   show('start');
   bar('Not installed', '', 'Install', true);
 }
+// New versions (updater.h). The card says when one is out, how the update goes, and what came of it.
+let offered = null, before = null;
+function notice(title, text, list, buttons) {
+  $('noticeTitle').textContent = title;
+  $('noticeText').textContent = text;
+  $('noticeText').hidden = !text;
+  $('noticeList').replaceChildren(...list.map((t) => { const li = document.createElement('li'); li.textContent = t; return li; }));
+  $('noticeList').hidden = !list.length;
+  for (const id of ['update', 'cancelUpdate', 'downloadPage', 'closeNotice']) $(id).hidden = !buttons.includes(id);
+  $('update').textContent = 'Update';
+  $('cancelUpdate').disabled = false;
+  $('notice').hidden = false;
+}
+function offer(r) {
+  offered = r;
+  if (stage === 'updating' || (!$('notice').hidden && !$('closeNotice').hidden)) return;  // it has something else to say first
+  if (r.fits) notice(r.version + ' is out', 'Your town is backed up first, and stays as it is.', r.notes, ['update']);
+  else notice(r.version + ' is out', 'It needs macOS ' + r.minMacOS + ' or later, so this Mac stays on the version you have.', [], ['closeNotice']);
+}
+function closeNotice() { $('notice').hidden = true; const r = offered; if (r && r.fits) offer(r); }
+function progress(step, fraction, canCancel) {
+  if (stage !== 'updating') {
+    before = {stage, status: $('status').textContent, track: $('track').className, label: $('main').textContent, enabled: !$('main').disabled};
+    stage = 'updating';
+    notice('Updating The Thumbsons', '', [], ['cancelUpdate']);
+  }
+  const known = fraction >= 0;
+  bar(step + (known ? ' (' + Math.round(100 * fraction) + '%)' : '…'), known ? '' : 'busy', before.label, false);
+  $('track').firstElementChild.style.width = known ? 100 * fraction + '%' : '';
+  $('noticeText').textContent = canCancel ? 'You can cancel. Your town isn\'t touched.' : 'Almost done. The Thumbsons opens again by itself.';
+  $('noticeText').hidden = false;
+  $('cancelUpdate').hidden = !canCancel;
+}
+function notUpdated(o) {
+  if (before) {
+    stage = before.stage;
+    $('track').firstElementChild.style.width = '';
+    bar(before.status, before.track.replace('track ', ''), before.label, before.enabled);
+    before = null;
+  }
+  if (o.cancelled) { $('notice').hidden = true; if (offered) offer(offered); return; }
+  if (o.opened) notice(o.version + ' is ready, but macOS wants you to put it in', 'It\'s open in Finder. Quit The Thumbsons, drag the new one to your Applications folder and choose Replace. Your town is backed up, and isn\'t in the app.', [], ['closeNotice']);
+  else {
+    notice(o.back ? 'You still have this version' : o.version + ' wasn\'t installed', o.why + ' You still have the version you had, and your town is as it was.', [],
+      o.back ? ['closeNotice'] : ['update', 'downloadPage', 'closeNotice']);
+    $('update').textContent = 'Try Again';
+  }
+}
+function news(n) {
+  const town = n.same ? 'Your town is just as you left it.' : 'Your town was backed up first: see Settings.';
+  if (n.kind === 'updated') notice('Updated to ' + n.version, town, [], ['closeNotice']);
+  else if (n.kind === 'back') notice('Back to ' + n.version, town, [], ['closeNotice']);
+  else notice(n.version + ' didn\'t open on this Mac', 'So The Thumbsons put ' + n.from + ' back. ' + town, [], ['downloadPage', 'closeNotice']);
+}
 function play() {
   if (stage !== 'welcome') post({do: 'play', downloads: $('downloads').checked});
   else if (!$('welcomeDownloads').hidden) post({do: 'play', downloads: $('downloads2').checked});
@@ -358,11 +442,15 @@ const char* const kManageBody = R"HTML(
 <div class="page manage">
 <div id="art"></div><div class="shade"></div>
 <div class="brand"><h1 class="name">Manage The Thumbsons</h1><div class="tag">Your town, the game's content and the game file.</div></div>
+<div class="updates" id="updates" hidden>
+  <div class="buttons"><span id="versionText"></span><button id="checkNow" onclick="this.disabled = true; $('versionText').textContent = 'Checking…'; post({do: 'checkupdate'})">Check Now</button><button id="goBack" onclick="post({do: 'goback'})"></button></div>
+  <label><input type="checkbox" id="updateChecks" onchange="post({do: 'updatechecks', on: this.checked})"><span>Look for new versions when The Thumbsons opens</span></label>
+</div>
 <main>
 <section id="all">
   <div class="card tall">
     <h2>Your town</h2>
-    <p>Your town is backed up by itself before and after each session, and the newest 20 backups are kept. Import a Town takes a town from elsewhere: its file, or a zip, 7z or folder with it.</p>
+    <p>Your town is backed up by itself before and after each session, and the newest 20 backups are kept, plus one from before every update. Import a Town takes a town from elsewhere: its file, or a zip, 7z or folder with it.</p>
     <div class="row other" id="other" hidden><span id="otherText"></span><button onclick="post({do:'switch'})">Switch to It…</button></div>
     <div class="list" id="backups"></div>
     <div class="buttons"><button onclick="post({do:'backup'})">Back Up Now</button><button onclick="post({do:'import'})">Import a Town…</button><span class="small" id="backupNote"></span></div>
@@ -405,6 +493,7 @@ function render(s) {
     const row = document.createElement('div');
     row.className = 'row';
     const t = document.createElement('span'); t.textContent = when(b.name);
+    if (updateOf(b.name)) { const u = document.createElement('small'); u.textContent = updateOf(b.name); t.append(u); }
     const z = document.createElement('span'); z.className = 'size'; z.textContent = Math.max(1, Math.round(b.bytes / 1024)) + ' KB';
     const r = document.createElement('button'); r.textContent = 'Restore…';
     r.onclick = () => post({do: 'restore', name: b.name});
@@ -427,7 +516,15 @@ function render(s) {
   $('language').replaceChildren(option('auto', 'Same as this Mac (' + s.language.macs + ')'), ...s.language.all.map((l) => option(l.code, l.name)));
   $('language').value = s.language.choice;
   $('setupText').textContent = s.setup;
+  const u = s.updates;
+  $('updates').hidden = !u.version;
+  $('versionText').textContent = 'Version ' + u.version;
+  $('checkNow').hidden = $('goBack').hidden = !u.here;
+  $('goBack').hidden ||= !u.previous;
+  $('goBack').textContent = 'Go Back to ' + u.previous + '…';
+  $('updateChecks').checked = u.checks;
 }
+function checked(text) { $('versionText').textContent = text; $('checkNow').disabled = false; }
 function noted(id, text) { $(id).textContent = text; }
 function check() { $('check').disabled = true; $('report').hidden = false; $('report').replaceChildren(); post({do: 'check'}); }
 function report(lines) {

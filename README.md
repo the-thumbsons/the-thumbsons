@@ -48,6 +48,10 @@ Your town lives in `~/Library/Application Support/The Thumbsons/`, and the 20 ne
 at the top right of the launcher, backs up and restores the town, imports one, sets the game's language, switches
 content downloads, checks your files, and saves a log for bug reports with keys and tokens taken out.
 
+Your town isn't inside the app, so a new version doesn't touch it. From 1.2 on, the launcher says when one is out:
+press Update, and it backs up your town, checks the new version on a copy of it, and installs it. Don't remove the app
+with an uninstaller app: those delete the folder your town is in.
+
 ## Events and mods
 The game decides its events by its own date, so The Thumbsons sets the game's date to the same day in an earlier
 year: on December 20, 2026, the game plays December 20, 2023, and Christmas 2023 is on. That's **Automatic**, on

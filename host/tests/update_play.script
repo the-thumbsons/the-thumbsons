@@ -1,0 +1,12 @@
+# After an update (host/tests/update.sh, the group `game`): from the title into the town, a picture of it, then quit, which
+# saves it. Run on a copy of the data folder. The picture is the game's own: it stays in the frames folder.
+#
+# The title screen with its login box has to come: anything else (the age screen, a town that doesn't load) stops the
+# script there, and the test sees that the town wasn't saved. Never tap that box: there is no EA account.
+waitcolor 0.012 0.928 FFFFFF 24 60
+wait 2
+tap 0.92 0.978                    # the button to play without an account
+wait 40
+dump update-town
+wait 1
+quit
