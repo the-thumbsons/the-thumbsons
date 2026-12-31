@@ -19,11 +19,11 @@ it, a test uses your real data folder, and your town.
   clear whose it is; with a town in each account, the one the game opens is told from the other, and they switch
   places with their donuts; and donuts work before the town is first saved.
 - **Events and the game's clock:** `node --test host/tests/server_events.test.mjs` (also in `make_app.sh`): the
-  calendar against the game's own list of events, Automatic's choice for dates through the year, a chosen event and
+  calendar against the game's own list of events, Automatic's choice for dates through the year, each holiday's years in turn and day by day for 20 years, a chosen event and
   its end, Off, no creep across leap years, a date of the player's choosing, a repeating event coming round again, the
   season switches, Automatic keeping its event, and what's coming up; a town's times moved back and forward again byte
   for byte in every copy, the game's save times with them, and nothing written when a copy isn't a town; the server's
-  running clock, a one-time move of the town, a restart that moves nothing, and the dashboard's own clock setting.
+  running clock, Christmas 2023's snow and Christmas 2022's own dates, a one-time move of the town, a restart that moves nothing, and the dashboard's own clock setting.
 - **Mods:** `host/tests/mods.sh [<host>] [--play]`, on APFS clones of a data folder with a town (as town import). Each
   option sets what it says and Undo puts it back, a skip and its undo byte for byte in every copy of the town; XP,
   event currencies, Finish everything, the player chosen, the event choices (a date, Repeat, the season switches), one
@@ -34,6 +34,11 @@ it, a test uses your real data folder, and your town.
   running): into the town, Mods… from the app menu, Apply and Restart, and the copy that opens again must start on
   Halloween 2023's first day, and its save must hold that event and the new donuts. Changes that can't be made after
   the game quits must be told to the player.
+- **Clearing the junk:** `node --test host/tests/clear_junk.test.mjs` (also in `make_app.sh`): on made-up towns, every
+  piece goes from every copy and nothing else changes; Undo puts each copy back byte for byte, also when the copies
+  differ; a tutorial town, a town with no junk and a town changed since are refused with nothing written. `mods.sh`
+  does the same on a real town, from the command line and in the Mods window, and `--play` checks that the game saves
+  the town without it.
 - **Setup's inputs:** `host/tests/setup_inputs.sh [<host>]`. Made-up APKs (`tools/test/fake_apks.py`) stand in for
   split APKs, `.apks` and `.xapk` bundles and broken files. Setup must find the right parts in each, then refuse
   them, because EA didn't sign them.
@@ -59,6 +64,10 @@ it, a test uses your real data folder, and your town.
   app names the folder it was built in or the home folder of whoever built it.
 
 ## With your copy of the game
+- **Speed:** `host/tests/frame_times.script`, on a copy of a data folder with a town. The log's `Frames, …` lines say how
+  long each frame took to draw, standing still, moving and zooming. Run it once as it is (Metal) and once with
+  `ANGLE_DEFAULT_PLATFORM=gl`, which can't start and falls back to the Mac's old OpenGL: that also checks the fallback.
+  The pictures it saves of both must look the same.
 - **A new player, before every release:** `host/tests/new_player.sh <your copy> [<host>]`: an empty data folder, set up
   and started. The game's sign-in must be answered, with one player on record; the same for a folder whose first start
   failed on 1.0.0 to 1.0.2; and when the saves folder or the data folder can't be written, or there's no content and
@@ -132,6 +141,30 @@ and the server's log shows it loaded and saved.
 
 Quit The Thumbsons before any test that plays: a copy of the app that starts a game uses whatever server already
 answers on port 4242, a test's too.
+
+## Tested for 1.1.1 (December 31, 2026)
+On the same Mac (M2, macOS 27.3). The suites and the long session ran on the app from the disk image; `mods.sh --play`
+needs a development build, and ran on the same code.
+- **Speed**, on clones of the real town (level 15, 1,324 objects), `frame_times.script`: 59 to 60 frames a second
+  standing still, moving and zooming, and with the store open, where the old OpenGL gave 18 to 22. The same in a visible
+  window and in full screen. Characters walk at the same speed either way
+- **Looks**, Metal beside the old OpenGL, in pictures: the town, the store, the text and the snow. On Metal alone: a
+  character's dialogue, a resized window, minimized and back, full screen, and the town after a movie (`movies.script`)
+- **The fallback:** with `ANGLE_DEFAULT_PLATFORM=gl`, which can't start, the game says so in the log and plays on the old
+  OpenGL
+- **A long session:** ten laps of moving, zooming and the store, three minutes in the town: memory stayed at about 870 MB
+  (881 at most, no growth), the open files at 101, and the frame rate at 60
+- **Clearing the junk:** on a clone of the real town, 432 pieces gone from every copy, everything else as it was, and
+  Undo put the files back byte for byte. The game opened the cleared town, saved it, and the junk stayed gone
+- **Holidays in turn:** what Automatic plays, worked out every six hours from December 31, 2026 to the end of 2038:
+  every Christmas is the one whose turn it is, and nothing goes past EA's farewell. In March 2036 one story event stays on
+  a day longer than it ran. A level 15 town opened on each Christmas from 2014 to 2023; the older ones' stories weren't
+  played through
+- **Suites:** the save server's four files (69, in `make_app.sh` with the bundled node), `new_player.sh` with a real copy
+  (31), `mods.sh --play` (119), `town_import.sh` (40), `setup_inputs.sh` with a real copy (21), `port_check.sh` (9),
+  `overlap.sh --strict` (no unmarked block)
+- Not run this time: `new_player.sh --play` (a whole first start, which accepts EA's User Agreement); other Macs
+- the real data folder's town, checked by hash around the tests: unchanged
 
 ## Tested for 1.1.0 (December 22, 2026)
 On the same Mac (M2, macOS 27.3), content served from this Mac except where it says otherwise. The suites, the

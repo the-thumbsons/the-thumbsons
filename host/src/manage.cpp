@@ -1073,7 +1073,8 @@ std::string describeSkip(int hours) {
 }
 
 // The last batch's Undo, as steps to undo last to first: {"what", "steps": [{"put": [values before]}, {"skip": hours,
-// "id"}]}. One saved by 1.1's first builds ({"what", "players"} or {"what", "skip"}) reads the same way.
+// "id"}, {"cleared": the pieces, "id"}]}. One saved by 1.1's first builds ({"what", "players"} or {"what", "skip"})
+// reads the same way.
 nlohmann::json undoRecord() {
     nlohmann::json last = nlohmann::json::parse(Settings::lastMod(), nullptr, false);
     if(!last.is_object())
@@ -1100,12 +1101,17 @@ std::string townStamp(const std::string& id) {
 }
 
 // A batch that moved the town's times can't be undone once the game has played the town: moving them back would push
-// everything done since into the future. (Its values could go back; one Undo is all of it or none.)
-bool playedSince(const nlohmann::json& record) {
-    bool skips = false;
+// everything done since into the future. Nor can one that cleared the junk: something may stand in its place by now.
+// (Its values could go back; one Undo is all of it or none.)
+bool hasStep(const nlohmann::json& record, const char* kind) {
     for(auto& st : record["steps"])
-        skips = skips || st.contains("skip");
-    return skips && record.contains("town") && record["town"].is_string() && record.contains("id") &&
+        if(st.contains(kind))
+            return true;
+    return false;
+}
+bool playedSince(const nlohmann::json& record) {
+    return (hasStep(record, "skip") || hasStep(record, "cleared")) && record.contains("town") &&
+           record["town"].is_string() && record.contains("id") &&
            record["id"].is_string() && townStamp(record["id"].get<std::string>()) != record["town"].get<std::string>();
 }
 
@@ -1174,7 +1180,7 @@ bool applyMods(const ModBatch& batch, std::string& summary, std::string& error) 
         error = "Skip ahead takes 1 to 720 hours.";
         return false;
     }
-    if(changes.empty() && batch.skipHours == 0 && !batch.undoFirst) {
+    if(changes.empty() && !batch.clearJunk && batch.skipHours == 0 && !batch.undoFirst) {
         error = "Nothing to change.";
         return false;
     }
@@ -1186,7 +1192,7 @@ bool applyMods(const ModBatch& batch, std::string& summary, std::string& error) 
         if(!undoMod(undid, error))
             return false;
         said.push_back(undid);
-        if(changes.empty() && batch.skipHours == 0) {
+        if(changes.empty() && !batch.clearJunk && batch.skipHours == 0) {
             summary = undid;
             return true;
         }
@@ -1198,6 +1204,8 @@ bool applyMods(const ModBatch& batch, std::string& summary, std::string& error) 
     std::vector<std::string> what;
     if(!changes.empty())
         what.push_back(describeChanges(changes));
+    if(batch.clearJunk)
+        what.push_back("clear all junk");
     if(batch.skipHours)
         what.push_back(describeSkip(batch.skipHours));
     Saves::backup(("before mod: " + joined(what)).c_str());
@@ -1213,6 +1221,18 @@ bool applyMods(const ModBatch& batch, std::string& summary, std::string& error) 
         record["town"] = townStamp(id);
         saveUndo(record);
         said.push_back("Set " + describeChanges(changes) + ".");
+    }
+    if(batch.clearJunk) {
+        nlohmann::json j;
+        if(!modsTool({"clear", id}, j, error)) {
+            summary = joined(said);
+            return false;
+        }
+        record["steps"].push_back({{"cleared", j["removed"]}, {"id", id}});
+        record["town"] = townStamp(id);
+        saveUndo(record);
+        long long n = j.value("cleared", 0LL);
+        said.push_back("Cleared all the junk: " + number(n) + (n == 1 ? " piece." : " pieces."));
     }
     if(batch.skipHours) {
         nlohmann::json j;
@@ -1248,8 +1268,10 @@ bool undoMod(std::string& summary, std::string& error) {
         return false;
     std::string what = last.value("what", std::string("the last mod"));
     if(playedSince(last)) {
-        error = "The town has been played since \"" + what + "\": undoing it would push what happened since into the "
-                "future. Restore the backup made before it instead (Manage The Thumbsons: \"before mod: " + what + "\").";
+        error = "The town has been played since \"" + what + "\": " +
+                (hasStep(last, "skip") ? "undoing it would push what happened since into the future."
+                                       : "something may stand where the junk was.") +
+                " Restore the backup made before it instead (Manage The Thumbsons: \"before mod: " + what + "\").";
         return false;
     }
     Saves::backup(("before undoing: " + what).c_str());
@@ -1262,6 +1284,9 @@ bool undoMod(std::string& summary, std::string& error) {
             if(step.contains("id") && step["id"].is_string())
                 args.push_back(step["id"].get<std::string>());
             if(!modsTool(args, j, error))
+                return false;
+        } else if(step.contains("cleared")) {
+            if(!modsTool({"unclear", step["cleared"].dump(), step.value("id", std::string())}, j, error))
                 return false;
         } else if(step.contains("put") && step["put"].is_array() && !step["put"].empty()) {
             if(!modsTool({"put", step["put"].dump()}, j, error))
@@ -1473,12 +1498,13 @@ std::string runRequested(std::string& failed, std::string& why) {
                                               ": the next launch asks for a copy of the game"
                                         : couldnt("The game wasn't set up again", "Couldn't set up again: ");
     case Pending::MODS: {
-        if(p.mods.empty() && p.skipHours == 0 && !p.undo)
+        if(p.mods.empty() && !p.clearJunk && p.skipHours == 0 && !p.undo)
             return "Mods: event settings saved";
         std::string summary;
         ModBatch b;
         b.player = p.player;
         b.changes = p.mods;
+        b.clearJunk = p.clearJunk;
         b.skipHours = p.skipHours;
         b.undoFirst = p.undo;
         if(applyMods(b, summary, error))

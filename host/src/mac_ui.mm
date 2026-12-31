@@ -1512,7 +1512,7 @@ nlohmann::json modsState(bool inGame) {
 // Mods. `inGame`: over the running game, so changes are gathered and Apply and Restart quits to make them
 // (Manage::Pending::MODS); from the launcher, nothing is running and they happen at once.
 ThumbsonsPanel* modsPanel(bool offscreen, bool inGame) {
-    ThumbsonsPanel* p = makePanel("Mods", UiPages::kModsBody, NSMakeSize(1000, 640), offscreen);
+    ThumbsonsPanel* p = makePanel("Mods", UiPages::kModsBody, NSMakeSize(1000, 666), offscreen);
     __weak ThumbsonsPanel* weak = p;
     p.onMessage = ^(NSDictionary* m) {
       ThumbsonsPanel* panel = weak;
@@ -1543,6 +1543,11 @@ ThumbsonsPanel* modsPanel(bool offscreen, bool inGame) {
           } else {
               answer(Manage::applyMods(b, summary, error));
           }
+      } else if(what == "clear" && !inGame) {
+          Manage::ModBatch b;
+          b.player = str(m[@"player"]);
+          b.clearJunk = true;
+          answer(Manage::applyMods(b, summary, error));
       } else if(what == "undo" && !inGame) {
           answer(Manage::undoMod(summary, error));
       } else if(what == "restart" && inGame) {
@@ -1566,6 +1571,8 @@ ThumbsonsPanel* modsPanel(bool offscreen, bool inGame) {
           pending.reopen = true;
           if(q.contains("mods") && q["mods"].is_object())
               pending.mods = q["mods"].dump();
+          if(q.contains("clear") && q["clear"].is_boolean())
+              pending.clearJunk = q["clear"].get<bool>();
           if(q.contains("skip") && q["skip"].is_number_integer())
               pending.skipHours = std::clamp(q["skip"].get<int>(), 0, 24 * 30);
           if(q.contains("undo") && q["undo"].is_boolean())
@@ -1984,6 +1991,13 @@ std::string MacUI::testModsWindow(const std::string& pngPrefix) {
         step("automatic again", @"pick('auto')");
         step("finish", @"skip(168)");
         step("undo finish", @"undo()");
+        NSString* junk = @"$('junk').innerText + ($('junk').disabled ? ' (off)' : '') + ' / ' + $('junkNote').innerText";
+        out += "junk: " + js(p, junk) + "\n";
+        step("clear junk", @"clearJunk()");
+        out += "junk after: " + js(p, junk) + "\n";
+        out += "clipped (junk): " + js(p, clipped) + "\n";
+        step("undo clear junk", @"undo()");
+        out += "junk back: " + js(p, junk) + "\n";
         out += "unpackaged: " +
                js(p, @"const e = S.calendar.events.find((x) => x.packaged === false); $('find').value = e.name; findEvents(); "
                      @"const r = [...document.querySelectorAll('#found .row')].find((x) => x.innerText.includes(e.name)); "
@@ -2017,6 +2031,10 @@ std::string MacUI::testModsWindow(const std::string& pngPrefix) {
         out += "typed back: " + js(g, shows) + "\n";
         js(g, @"undo(); season('halloween', false); tab('pick'); $('repeat').checked = true; repeatChanged(); 'ok'");
         out += "with undo: " + js(g, shows) + "\n";
+        js(g, @"clearJunk(); 'ok'");
+        out += "with junk: " + js(g, junk) + " / " + js(g, @"$('note').innerText") + "\n";
+        snapshotTo(g, pngPrefix + "-game-junk.png");
+        out += "clipped (game, junk): " + js(g, clipped) + "\n";
         js(g, @"done(); 'ok'");
         spinUntil(^BOOL { return g.outcome == 2; }, 10);
         Manage::Pending pending = Manage::requested();
@@ -2025,7 +2043,8 @@ std::string MacUI::testModsWindow(const std::string& pngPrefix) {
                                                             std::to_string(pending.skipHours) + " h" +
                                                             (pending.reopen ? ", then open again" : "") +
                                                             (pending.undo ? ", undo first" : "") +
-                                                            (pending.player.empty() ? "" : ", player " + pending.player)
+                                                            (pending.player.empty() ? "" : ", player " + pending.player) +
+                                                            (pending.clearJunk ? ", clear all junk" : "")
                                                       : "nothing requested") +
                "; events now " + Settings::eventsJson();
         Manage::request({});  // a test: nothing quits

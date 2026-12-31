@@ -44,8 +44,8 @@ void TestScript::parseLine(std::string line) {
         toks.push_back(t);
     if(toks.empty())
         return;
-    if((toks[0] == "pick" || toks[0] == "text") && toks.size() > 2) {
-        // The rest of the line is one answer.
+    if((toks[0] == "pick" || toks[0] == "text" || toks[0] == "stats") && toks.size() > 2) {
+        // The rest of the line is one answer, or a name.
         std::string rest = trim(line.substr(line.find(toks[0]) + toks[0].size()));
         toks.resize(1);
         toks.push_back(rest);
@@ -219,6 +219,9 @@ void TestScript::beforeFrame(int w, int h) {
             // The end of an 'if' whose screen showed: carry on.
         } else if(op == "dump") {
             dumpName_ = arg(1);
+        } else if(op == "stats") {
+            if(h_.stats)
+                h_.stats(arg(1));
         } else if(op == "pick") {
             picks_.push_back(arg(1));
         } else if(op == "text") {

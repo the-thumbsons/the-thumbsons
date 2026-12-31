@@ -1,0 +1,67 @@
+# How long the game takes to draw your town: standing still, moving around, and zooming out and in. Each 'stats' line
+# in the log gives the frames since the last one. Run it twice on copies of the same data folder to compare two ways of
+# drawing: as it is (Metal), and with ANGLE_DEFAULT_PLATFORM=gl, which falls back to the Mac's old OpenGL.
+# THUMBSONS_TRACE_JAVA=0 keeps the log as it is in normal play.
+# The frames are the game's own pictures: they stay in the frames folder and are never committed or shared.
+#
+#   THUMBSONS_TRACE_JAVA=0 Thumbsons --data-dir COPY --probe --dump-every 0 --seconds 120 \
+#     --script host/tests/frame_times.script
+#
+# For a data folder that has been played: it waits for the title, plays without an account, and stops the run if the
+# title never comes.
+waitcolor 0.012 0.928 FFFFFF 24 90
+wait 2
+tap 0.92 0.978                      # the button to play without an account
+wait 20
+stats starting
+dump times-still
+wait 8
+stats standing still
+drag 0.70 0.50 0.30 0.50 2
+drag 0.30 0.50 0.70 0.50 2
+drag 0.50 0.65 0.50 0.35 2
+drag 0.50 0.35 0.50 0.65 2
+stats moving
+dump times-moved
+# Notch by notch, like a real wheel: one big step is too quick for the game to see as a pinch.
+wheel 0.5 0.5 -1
+wait 0.08
+wheel 0.5 0.5 -1
+wait 0.08
+wheel 0.5 0.5 -1
+wait 0.08
+wheel 0.5 0.5 -1
+wait 0.08
+wheel 0.5 0.5 -1
+wait 0.08
+wheel 0.5 0.5 -1
+wait 0.08
+wheel 0.5 0.5 -1
+wait 0.08
+wheel 0.5 0.5 -1
+wait 0.08
+wait 1
+stats zooming out
+dump times-out
+wait 5
+stats zoomed out
+wheel 0.5 0.5 1
+wait 0.08
+wheel 0.5 0.5 1
+wait 0.08
+wheel 0.5 0.5 1
+wait 0.08
+wheel 0.5 0.5 1
+wait 0.08
+wheel 0.5 0.5 1
+wait 0.08
+wheel 0.5 0.5 1
+wait 0.08
+wheel 0.5 0.5 1
+wait 0.08
+wheel 0.5 0.5 1
+wait 0.08
+wait 1
+stats zooming in
+dump times-in
+quit

@@ -1,6 +1,7 @@
 #include "gles_bridge.h"
 #include "host_paths.h"
 #include <climits>
+#include <cstdlib>
 #include <unistd.h>
 #include <mach-o/dyld.h>
 #include <SDL3/SDL.h>
@@ -11,6 +12,7 @@
 #include <dlfcn.h>
 
 namespace {
+const char* const kAnglePlatform = "ANGLE_DEFAULT_PLATFORM";
 SDL_Window* g_window = nullptr;
 SDL_GLContext g_ctx = nullptr;
 typedef void (*PFN_glReadPixels)(int, int, int, int, unsigned, unsigned, void*);
@@ -23,7 +25,10 @@ void initVideo() {
     if(done)
         return;
     // Use ANGLE (OpenGL ES on Metal) instead of Apple's deprecated desktop OpenGL. The app carries it in
-    // Contents/Frameworks (HostPaths::angleDir).
+    // Contents/Frameworks (HostPaths::angleDir). ANGLE has to be asked for Metal: left to choose, it draws through
+    // that same old OpenGL, which waits for the graphics chip at nearly every draw (a full town ran at 20 frames a
+    // second). It reads this when the display opens; one already set (a test) stays.
+    setenv(kAnglePlatform, "metal", 0);
     std::string angle = HostPaths::angleDir();
     std::string glesPath = angle + "/libGLESv2.dylib";
     std::string eglPath = angle + "/libEGL.dylib";
@@ -68,12 +73,30 @@ SDL_Window* open(const Options& opts) {
         flags |= SDL_WINDOW_FULLSCREEN;
     if(opts.hidden)
         flags |= SDL_WINDOW_HIDDEN;
-    g_window = SDL_CreateWindow(opts.title.c_str(), opts.width, opts.height, flags);
-    if(!g_window)
-        throw std::runtime_error(std::string("SDL_CreateWindow failed: ") + SDL_GetError());
-    g_ctx = SDL_GL_CreateContext(g_window);
-    if(!g_ctx)
-        throw std::runtime_error(std::string("Could not create OpenGL ES context: ") + SDL_GetError());
+    std::string why;
+    auto create = [&] {
+        g_window = SDL_CreateWindow(opts.title.c_str(), opts.width, opts.height, flags);
+        if(!g_window) {
+            why = std::string("SDL_CreateWindow failed: ") + SDL_GetError();
+            return false;
+        }
+        g_ctx = SDL_GL_CreateContext(g_window);
+        if(!g_ctx) {
+            why = std::string("Could not create OpenGL ES context: ") + SDL_GetError();
+            SDL_DestroyWindow(g_window);
+            g_window = nullptr;
+            return false;
+        }
+        return true;
+    };
+    if(!create()) {
+        // Slower, but it plays: ANGLE's own choice.
+        const char* asked = getenv(kAnglePlatform);
+        Log::warn("GLES", "Can't draw with %s (%s): trying ANGLE's own choice", asked ? asked : "ANGLE", why.c_str());
+        unsetenv(kAnglePlatform);
+        if(!create())
+            throw std::runtime_error(why);
+    }
     SDL_GL_MakeCurrent(g_window, g_ctx);
     SDL_GL_SetSwapInterval(1);
 

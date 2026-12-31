@@ -60,7 +60,7 @@ test("each holiday has a newest year that Automatic can play, and one name per s
 
 // -- Choosing the event --
 
-test("Automatic plays today's date in the newest year that had a holiday on it", () => {
+test("Automatic plays today's date in a year that had a holiday on it, the newest the first time round", () => {
   const cases = [
     ["2026-12-20", 3, "xmas2023"],
     ["2027-01-17", 3, "newyears2024"],
@@ -73,6 +73,45 @@ test("Automatic plays today's date in the newest year that had a holiday on it",
     assert.equal(c.event?.id, id, day);
     assert.equal(c.years, years, day);
   }
+});
+
+test("each holiday plays a year older each time it comes, then the newest again", () => {
+  const christmases = ["xmas2023", "xmas2022", "xmas2021", "xmas2020", "xmas2018", "xmas2017", "xmas2016", "xmas2015"];
+  for (let i = 0; i < 2 * christmases.length; i++) {
+    const c = events.chooseAuto(at(`${2026 + i}-12-20`));
+    assert.equal(c.event?.id, christmases[i % christmases.length], `Christmas ${2026 + i}`);
+    assert.equal(c.years, 2026 + i - c.event.year);
+  }
+  assert.equal(events.chooseAuto(at("2028-01-05")).event?.id, "xmas2022", "January is still December's Christmas");
+  assert.equal(events.chooseAuto(at("2027-10-20")).event?.id, "thohxxxiv");
+  assert.equal(events.chooseAuto(at("2028-10-20")).event?.id, "thohxxxiii");
+  // Every holiday plays each of its years once before any comes again.
+  for (const { key } of events.calendar().seasons) {
+    const all = events.calendar().events.filter((e) => e.season === key && !e.hidden && e.packaged !== false);
+    if (key === "story" || !all.length) continue;
+    const seen = new Set(all.map((_, i) => events.turnOf(key, 2027 + i).id));
+    assert.equal(seen.size, all.length, key);
+  }
+  assert.equal(events.turnOf("christmas", 2025).id, "xmas2015", "a clock set to before the first turn still has one");
+  assert.equal(events.turnOf("nope", 2027), null);
+});
+
+test("day by day for 20 years, a holiday plays only in its turn, and each turn gets its days", () => {
+  const { events: all } = events.calendar();
+  let last = null;
+  const played = new Map(); // season and real year -> the events played
+  for (let d = at("2026-12-20"); d < at("2046-12-20"); d += DAY * 1000) {
+    const c = events.decide({ mode: "auto" }, last, d);
+    last = { mode: c.mode, years: c.years, offsetMs: c.offsetMs, event: c.event ? { id: c.event.id } : null };
+    assert.ok(d - c.offsetMs < events.FAREWELL, `${ymd(d)}: before EA's farewell`);
+    if (!c.event || c.event.season === "story") continue;
+    const key = `${c.event.season} ${c.event.year + c.years}`;
+    played.set(key, (played.get(key) ?? new Set()).add(c.event.id));
+  }
+  const seasons = new Set(all.filter((e) => e.season !== "story" && !e.hidden && e.packaged !== false).map((e) => e.season));
+  for (const season of seasons)
+    for (let year = 2027; year < 2046; year++)
+      assert.deepEqual([...(played.get(`${season} ${year}`) ?? [])], [events.turnOf(season, year).id], `${season} ${year}`);
 });
 
 test("with no holiday on, a story event; with nothing at all, the clock stays in its year", () => {
@@ -587,6 +626,34 @@ test("Automatic: the game's clock is today's event, it runs, and the town moves 
   assert.ok(Math.abs((await gameTime(s.port)) - Date.now()) < 60000);
   assert.ok(fs.readFileSync(town.land).equals(restored));
   await s.stop();
+});
+
+// The game's final content has no art for Christmas 2023's own snow, so 2022's falls on its days (thumbsons-snow.js).
+test("Christmas 2023 has snow: 2022's, on 2023's days, and only once Christmas 2022 is over", async (t) => {
+  const early = "XMAS2022_GameConfig:Dates:XMAS2022_Early";
+  const until = "XMAS2022_GameConfig:Dates:XMAS2022_Act2Start";
+  const answer = protobuf.loadSync(path.join(serverDir, "TappedOut.proto")).lookupType("Data.GameplayConfigResponse");
+  const own = JSON.parse(fs.readFileSync(path.join(serverDir, "configs/GameplayConfig.json"), "utf8")).item;
+  const marker = (name) => list.xmas2023.find((m) => m.raw_name === name).timestamp * 1000;
+  const utc = (value) => Date.parse(value.replace(" ", "T") + ":00Z");
+  const town = await dataWithTown("3042000000000084");
+  let s = null;
+  t.after(async () => (await s?.stop(), fs.rmSync(town.data, { recursive: true, force: true })));
+  const configOn = async (day) => {
+    s = await server(town.data, { thumbsonsEvents: { mode: "auto" }, env: { THUMBSONS_GAME_DATE: day + "T18:00:00Z" } });
+    const r = await fetch(`http://127.0.0.1:${s.port}/mh/gameplayconfig`);
+    assert.equal(r.status, 200);
+    const { item } = answer.toObject(answer.decode(Buffer.from(await r.arrayBuffer())));
+    await s.stop();
+    assert.deepEqual(item.slice(0, own.length), own, `${day}: the rest of the game's config as it was`);
+    return Object.fromEntries(item.slice(own.length).map((i) => [i.name, i.value]));
+  };
+
+  const on = await configOn("2023-12-29");
+  assert.deepEqual(Object.keys(on).sort(), [until, early].sort());
+  assert.equal(utc(on[early]), marker("XMAS2023_Act1Start"), "from the day the game's own snow should start");
+  assert.equal(utc(on[until]), marker("XMAS2023_ShatteredDreamsEnd"), "to the day it should stop");
+  assert.deepEqual(await configOn("2022-12-20"), {}, "Christmas 2022 keeps its own dates");
 });
 
 test("a test date sets the clock without moving the town", async (t) => {

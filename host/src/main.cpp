@@ -17,6 +17,7 @@
 #include <FileUtil.h>
 #include <baron/baron.h>
 #include <jnivm.h>
+#include <jnivm/trace.h>
 #include <SDL3/SDL.h>
 
 #include "host_paths.h"
@@ -48,6 +49,7 @@
 #include <deque>
 #include <filesystem>
 #include <fstream>
+#include <numeric>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -107,6 +109,7 @@ struct Args {
     bool mods = false;             // print the town's level, XP, money, donuts and event currencies, then exit
     std::vector<std::string> mod;  // donuts=N, money=N, level=N, xp=N, currency:TYPE=N (only while the app isn't
                                    // running); then exit
+    bool clearJunk = false;        // take all the junk out of the town (the same way); then exit
     std::string skipAhead;         // move the town's times this many hours along (the same way); then exit
     bool finishAll = false;        // the same, a week: everything building or waiting is done
     bool undoMod = false;          // undo the last mod (the same way); then exit
@@ -180,6 +183,8 @@ Args parseArgs(int argc, char** argv) {
             a.mods = true;
         } else if(s == "--mod" && i + 1 < argc) {
             a.mod.push_back(argv[++i]);
+        } else if(s == "--clear-junk") {
+            a.clearJunk = true;
         } else if(s == "--skip-ahead" && i + 1 < argc) {
             a.skipAhead = argv[++i];  // checked below
         } else if(s == "--finish-all") {
@@ -605,6 +610,7 @@ int main(int argc, char** argv) {
             printf("Player %s: level %lld, XP %lld, money %lld, donuts %s\n", p.value("id", std::string()).c_str(),
                    p.value("level", 0LL), p.value("xp", 0LL), p.value("money", 0LL),
                    p["donuts"].is_number() ? std::to_string(p["donuts"].get<long long>()).c_str() : "none yet");
+            printf("  Junk: %lld\n", p.value("junk", 0LL));
             for(auto& c : currencies) {
                 std::string type = std::to_string(c.value("type", 0LL));
                 auto& have = p["currency"];
@@ -618,7 +624,7 @@ int main(int argc, char** argv) {
             printf("Undo would undo: %s\n", u.c_str());
         return 0;
     }
-    if(!args.mod.empty() || !args.skipAhead.empty() || args.finishAll || args.undoMod) {
+    if(!args.mod.empty() || args.clearJunk || !args.skipAhead.empty() || args.finishAll || args.undoMod) {
         // Checked before anything runs: a number that isn't one, or is too big to be one, is refused (exit 2).
         auto whole = [](const std::string& text, long long& n) {
             if(text.empty() || text.size() > 12 || text.find_first_not_of("0123456789") != std::string::npos)
@@ -629,6 +635,7 @@ int main(int argc, char** argv) {
         Manage::ModBatch batch;
         batch.player = args.player;
         batch.undoFirst = args.undoMod;
+        batch.clearJunk = args.clearJunk;
         if(!args.mod.empty()) {
             nlohmann::json changes = nlohmann::json::object();
             for(auto& m : args.mod) {
@@ -853,6 +860,11 @@ int main(int argc, char** argv) {
     }
     MinecraftUtils::setupHybris();  // libz, android log, empty libOpenSLES/libGLESv1_CM
 
+    // Every call between the game and Java, in the log: for test runs. The game makes some every frame, which filled
+    // the log with 8 MB every quarter of an hour. (THUMBSONS_TRACE_JAVA=1 or 0 says otherwise.)
+    const char* trace = getenv("THUMBSONS_TRACE_JAVA");
+    jnivm::traceCalls = trace ? *trace != '0' : args.probe;
+
     // --- Window + OpenGL ES 2 (ANGLE on Metal) ---
     GlesBridge::Options wopts;
     wopts.hidden = args.probe;
@@ -1067,6 +1079,8 @@ int main(int argc, char** argv) {
 
     bool videoUp = false;  // one of the game's videos is playing over it (MacUI::startVideo)
     TestScript script;
+    std::vector<float> drawTimes, swapTimes;  // milliseconds a frame, since the script's last 'stats'
+    auto statsStart = Clock::now();
     std::deque<GameJava::Dialog> scriptDialogs;  // dialogs waiting for the script's answer
     if(!args.script.empty()) {
         TestScript::Hooks hooks;
@@ -1148,6 +1162,23 @@ int main(int argc, char** argv) {
         };
         hooks.readPixel = [](int x, int y, unsigned char* rgba) { return GlesBridge::readPixel(x, y, rgba); };
         hooks.dump = [&](const std::string& name) { GlesBridge::dumpFramePNG(dumps + name + ".bmp", w, h); };
+        hooks.stats = [&](const std::string& name) {
+            // How long the game took to draw each frame (its own work, then the swap), and how many it showed a second.
+            double secs = std::chrono::duration<double>(Clock::now() - statsStart).count();
+            auto say = [](std::vector<float>& v) {
+                std::sort(v.begin(), v.end());
+                char out[96];
+                snprintf(out, sizeof(out), "average %.2f ms, middle %.2f, slowest 5%% over %.2f, worst %.2f",
+                         std::accumulate(v.begin(), v.end(), 0.0) / v.size(), v[v.size() / 2], v[v.size() * 95 / 100], v.back());
+                return std::string(out);
+            };
+            if(!drawTimes.empty())
+                Log::info(TAG, "Frames, %s: %zu in %.1f s, %.1f a second; draw %s; swap %s", name.c_str(), drawTimes.size(), secs,
+                          drawTimes.size() / secs, say(drawTimes).c_str(), say(swapTimes).c_str());
+            drawTimes.clear();
+            swapTimes.clear();
+            statsStart = Clock::now();
+        };
         if(!script.load(args.script, hooks, args.scriptFollow))
             return 1;
     }
@@ -1359,6 +1390,8 @@ int main(int argc, char** argv) {
             lastDrawStart = Clock::now();
         }
         oglesRender(env, bridgeCls);
+        if(script.active())
+            drawTimes.push_back(std::chrono::duration<float, std::milli>(Clock::now() - lastDrawStart).count());
 
         if(!started) {
             // ScorpioOGLESRenderer.onDrawFrame: first frame -> ScorpioJNI.start() -> init(plist) + LifecycleOnCreate.
@@ -1543,7 +1576,10 @@ int main(int argc, char** argv) {
             std::string bmp = dumps + "frame-" + std::to_string(n) + ".bmp";
             GlesBridge::dumpFramePNG(bmp, w, h);
         }
+        auto swapStart = Clock::now();
         GlesBridge::swap();
+        if(script.active())
+            swapTimes.push_back(std::chrono::duration<float, std::milli>(Clock::now() - swapStart).count());
 
         // vsync stand-in: at most 60 frames a second; if a frame ran long, don't try to catch up.
         nextFrame += frameInterval;

@@ -68,19 +68,22 @@ you might come back.
 
 **Events by the calendar.** The game turns its events on and off by its own clock, which it asks the save server for
 when it starts. EA's events ran from 2014 to January 2025, so on Automatic the save server gives the game the same
-day in an earlier year: the latest year with an event on that day. Holidays (New Year, Valentine's, spring, Pride,
-summer, Halloween, Thanksgiving, Christmas) come before story events. So the year can differ from one season to the
-next: on February 5, 2027 the game plays Valentine's 2021, and on October 20, 2027, Halloween 2023. While the year
-stays the same, the game's clock simply runs on. If no year has an event on that day, the game keeps the year it last
-played, with no event. Once Automatic has chosen an event, it keeps it until it ends (a holiday still takes over from
-a story event), so the year changes only when it must; and when it chooses, it prefers an event with a week or more
-left. A handful of events whose content packages aren't in the game's list are left out.
+day in an earlier year that had an event on it. Holidays (New Year, Valentine's, spring, Pride, summer, Halloween,
+Thanksgiving, Christmas) come before story events. Each holiday takes its years in turn: the latest first, then a year
+older every time it comes, and after the oldest, the latest again. Christmas is 2023's in December 2026, 2022's in
+December 2027, 2021's in December 2028. The turn goes by the date alone, so a holiday you miss changes nothing, and
+everyone has the same one. Story events always play the latest year with one on that day. So the year can differ from
+one season to the next: on February 5, 2027 the game plays Valentine's 2021, and on October 20, 2027, Halloween 2023.
+While the year stays the same, the game's clock simply runs on. If no year has an event on that day, the game keeps
+the year it last played, with no event. Once Automatic has chosen an event, it keeps it until it ends (a holiday still
+takes over from a story event), so the year changes only when it must; and when it chooses, it prefers an event with a
+week or more left. A handful of events whose content packages aren't in the game's list are left out.
 
 **On demand.** The Events card in Mods has four tabs. **Automatic** shows what's coming up, and switches that leave
 a season, or story events, out of Automatic's choice. **Pick** lists the seasons, each with its latest year; the
-menu beside a season picks another year, and the search box finds any event. A chosen event plays from its first
-day, as long as it ran, and then the game goes back to Automatic; with Repeat ticked, it starts again from its first
-day instead. **Date** sets the game's clock to any day from January 1, 2014 to September 25, 2024 (after that, the
+menu beside a season picks another year (Automatic's turns stay as they are), and the search box finds any event. A
+chosen event plays from its first day, as long as it ran, and then the game goes back to Automatic; with Repeat
+ticked, it starts again from its first day instead. **Date** sets the game's clock to any day from January 1, 2014 to September 25, 2024 (after that, the
 game showed EA's farewell, saying it could only be played until January 2025): the game starts on that day and runs
 on from there, with whatever event the game had then. **Off** gives the game the real date: no events.
 
@@ -93,10 +96,15 @@ is left waiting for weeks. Going forward needs nothing: whatever was waiting is 
   unless you set XP too) and XP. More XP than a level needs makes the game level up, with its "Level Up!" for each one:
   to go far, set the level instead. While an event is on, its currencies too (up to 99,999 each), once your town has
   them. With more than one player, a menu picks whose town.
+- **Junk:** Clear all junk takes every barrel, weed and broken TV out of your town at once, on land you don't own yet
+  too. It gives no cash or XP, as cleaning up by hand does. The tutorial needs some, so it waits until that's done. A
+  few small side quests ("Springfield Cleaners", and one with Poochie) ask you to clean up a piece or two, and can't
+  be finished without any. Trees, donut veins and buffalo stay.
 - **Time:** skip 1, 8 or 24 hours ahead, or Finish everything now (a week ahead): whatever is building or waiting
   is done. The game's date and events stay.
 - **Undo** puts back the last change, all of it: one Set, or everything one Apply and Restart made. Once you've
-  played since a skip, Undo is gone; restore the backup made before it instead ("before mod: …" in Settings).
+  played since a skip or clearing the junk, Undo is gone; restore the backup made before it
+  instead ("before mod: …" in Settings).
 
 From the launcher, changes happen at once. In the game, they're gathered, and Apply and Restart quits, makes them
 and opens the game again straight into your town. Every change backs your town up first. They change your town in
@@ -104,8 +112,8 @@ the save server's copy and the game's own copies, so the game doesn't send an ol
 
 The same from the command line, with the app not running: `--events`; `--set-event` with `auto`, `off`, an event's ID,
 `pin:ID:repeat`, `date:YYYY-MM-DD` or `repeat:on|off`; `--event-season NAME=on|off`; `--mods`; `--mod` with
-`donuts=N`, `money=N`, `level=N`, `xp=N` or `currency:TYPE=N`, as many as you like; `--player ID`; `--skip-ahead
-HOURS`; `--finish-all`; `--undo-mod`. And `--import-town PATH`, with `--town-choice NAME` and `--no-donuts`.
+`donuts=N`, `money=N`, `level=N`, `xp=N` or `currency:TYPE=N`, as many as you like; `--player ID`; `--clear-junk`;
+`--skip-ahead HOURS`; `--finish-all`; `--undo-mod`. And `--import-town PATH`, with `--town-choice NAME` and `--no-donuts`.
 `--switch-town` switches to the other town, and `--game-language` takes `auto`, `en`, `es`, `pt`, `fr`, `de`, `it`,
 `da`, `nl`, `no`, `sv`, `tr`, `ru`, `th`, `ko`, `zh` or `tc`.
 
@@ -123,9 +131,9 @@ server on your Mac, and no further.
 
 ## How it works
 The game's own arm64 engine runs directly on the Mac's processor. mcpelauncher's Android linker loads it, and the
-Android and Java pieces it expects are rebuilt in C++. It draws through ANGLE (OpenGL ES on Metal), plays sound
-through OpenAL, and shows the game's movies with the Mac's own video player. The save server is GameServer-Reborn,
-from the Tapped Out: Reborn project, running on a copy of Node.js inside the app.
+Android and Java pieces it expects are rebuilt in C++. It draws through ANGLE (OpenGL ES on Metal, at up to 60
+frames a second), plays sound through OpenAL, and shows the game's movies with the Mac's own video player. The save
+server is GameServer-Reborn, from the Tapped Out: Reborn project, running on a copy of Node.js inside the app.
 
 When the game starts, the app points its own copy of the engine at the built-in server instead of EA's. It keeps the
 original next to it, and changes nothing else.

@@ -11,7 +11,7 @@ SERVER="${THUMBSONS_SERVER_DIR:-$ROOT/third_party/gameserver-reborn}"
 NODE="${THUMBSONS_NODE:-$(command -v node || echo "$HOME/Applications/The Thumbsons.app/Contents/Helpers/node")}"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/thumbsons-port-test.XXXXXX")"
 pass=0; fail=0; pids=()
-cleanup() { for p in "${pids[@]}"; do kill "$p" 2>/dev/null; wait "$p" 2>/dev/null; done; rm -rf "$WORK"; }
+cleanup() { for p in ${pids[@]+"${pids[@]}"}; do kill "$p" 2>/dev/null; wait "$p" 2>/dev/null; done; rm -rf "$WORK"; }
 trap cleanup EXIT
 ok() { echo "ok   $1"; pass=$((pass + 1)); }
 no() { echo "FAIL $1"; fail=$((fail + 1)); }

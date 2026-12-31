@@ -38,3 +38,114 @@ index 473101e..af07be5 100644
  }
  template<> std::shared_ptr<jnivm::Weak> UnpackJObject<jnivm::Weak>(jnivm::Object* obj) {
      if(!obj) return nullptr;
+diff --git a/include/jnivm/trace.h b/include/jnivm/trace.h
+new file mode 100644
+index 0000000..8675bea
+--- /dev/null
++++ b/include/jnivm/trace.h
+@@ -0,0 +1,8 @@
++#pragma once
++#include <atomic>
++
++namespace jnivm {
++// The Thumbsons: whether every lookup and call between the game and Java is logged. The game makes some every frame,
++// so the host turns it off in normal play. Failures and unresolved symbols are always logged.
++extern std::atomic<bool> traceCalls;
++}  // namespace jnivm
+diff --git a/src/jnivm/internal/field.cpp b/src/jnivm/internal/field.cpp
+index e2e44cd..6929f6f 100644
+--- a/src/jnivm/internal/field.cpp
++++ b/src/jnivm/internal/field.cpp
+@@ -26,7 +26,7 @@ jfieldID jnivm::GetFieldID(JNIEnv *env, jclass cl_, const char *name, const char
+     if (ccl != cur->fields.end()) {
+         next = *ccl;
+ #ifdef JNI_TRACE
+-        LOG("JNIVM", "Found symbol, Class=`%s`, %sField=`%s`, Signature=`%s`", cl ? cl->nativeprefix.data() : nullptr, isStatic ? "Static" : "", name, type);
++        LOG_CALL("JNIVM", "Found symbol, Class=`%s`, %sField=`%s`, Signature=`%s`", cl ? cl->nativeprefix.data() : nullptr, isStatic ? "Static" : "", name, type);
+ #endif
+     } else {
+         if(cur->baseclasses) {
+@@ -118,7 +118,7 @@ template<bool RetNull, class T, class O> T jnivm::GetField(JNIEnv *env, O obj, j
+         }
+ #ifdef JNI_TRACE
+         auto cl = Util::GetClass(ENV::FromJNIEnv(env), obj);
+-        LOG("JNIVM", "Invoked Field Getter Class=`%s` Field=`%s` Signature=`%s`", cl ? cl->nativeprefix.data() : "???", fid->name.data(), fid->type.data());
++        LOG_CALL("JNIVM", "Invoked Field Getter Class=`%s` Field=`%s` Signature=`%s`", cl ? cl->nativeprefix.data() : "???", fid->name.data(), fid->type.data());
+ #endif
+         return Caller<std::is_same<O, jclass>::value>::template Get<T>(fid->getnativehandle.get(), ENV::FromJNIEnv(env), Util::GetParam(ENV::FromJNIEnv(env), obj));
+     } else {
+@@ -144,7 +144,7 @@ template<class T, class O> void jnivm::SetField(JNIEnv *env, O obj, jfieldID id,
+         }
+ #ifdef JNI_TRACE
+         auto cl = Util::GetClass(ENV::FromJNIEnv(env), obj);
+-        LOG("JNIVM", "Invoked Field Setter Class=`%s` Field=`%s` Signature=`%s`", cl ? cl->nativeprefix.data() : "???", fid->name.data(), fid->type.data());
++        LOG_CALL("JNIVM", "Invoked Field Setter Class=`%s` Field=`%s` Signature=`%s`", cl ? cl->nativeprefix.data() : "???", fid->name.data(), fid->type.data());
+ #endif
+         jvalue val;
+         memset(&val, 0, sizeof(val));
+diff --git a/src/jnivm/internal/log.h b/src/jnivm/internal/log.h
+index 282556e..fccb40b 100644
+--- a/src/jnivm/internal/log.h
++++ b/src/jnivm/internal/log.h
+@@ -1,7 +1,10 @@
+ #pragma once
++#include <jnivm/trace.h>
+ #ifdef HAVE_LOGGER
+ #include <log.h>
+ #define LOG(...) Log::debug(__VA_ARGS__)
+ #else
+ #define LOG(tag, format, ...) printf("[" tag "]: " format "\n" , ##__VA_ARGS__)
+-#endif
+\ No newline at end of file
++#endif
++// What happens at every call: only while traceCalls is on (the arguments aren't even looked at otherwise).
++#define LOG_CALL(...) do { if(jnivm::traceCalls.load(std::memory_order_relaxed)) { LOG(__VA_ARGS__); } } while(0)
+diff --git a/src/jnivm/internal/method.cpp b/src/jnivm/internal/method.cpp
+index a9fe678..8572be9 100644
+--- a/src/jnivm/internal/method.cpp
++++ b/src/jnivm/internal/method.cpp
+@@ -2,6 +2,8 @@
+ #include "log.h"
+ #include <jnivm/internal/jValuesfromValist.h>
+ 
++std::atomic<bool> jnivm::traceCalls{true};
++
+ using namespace jnivm;
+ 
+ template<bool isStatic, bool ReturnNull, bool AllowNative, bool trace>
+@@ -77,7 +79,7 @@ jmethodID jnivm::GetMethodID(JNIEnv *env, jclass cl, const char *str0, const cha
+ #endif
+     } else {
+ #ifdef JNI_TRACE
+-        LOG("JNIVM", "Found symbol, Class=`%s`, %sMethod=`%s`, Signature=`%s`", cur ? cur->nativeprefix.data() : nullptr, AllowNative ? "Native" : isStatic ? "Static" : "", str0, str1);
++        LOG_CALL("JNIVM", "Found symbol, Class=`%s`, %sMethod=`%s`, Signature=`%s`", cur ? cur->nativeprefix.data() : nullptr, AllowNative ? "Native" : isStatic ? "Static" : "", str0, str1);
+ #endif
+     }
+     return (jmethodID)next.get();
+@@ -200,7 +202,7 @@ template<class T> T jnivm::MDispatchBase2<T>::CallMethod(JNIEnv *env, jobject ob
+         auto cl = JNITypes<std::shared_ptr<Class>>::JNICast(ENV::FromJNIEnv(env), env->GetObjectClass(obj));
+         mid = findVirtualOverload(ENV::FromJNIEnv(env), cl.get(), mid);
+ #ifdef JNI_TRACE
+-        LOG("JNIVM", "Call Member Function Class=`%s` Method=`%s` Signature=`%s`", cl ? cl->nativeprefix.data() : "???", mid->name.data(), mid->signature.data());
++        LOG_CALL("JNIVM", "Call Member Function Class=`%s` Method=`%s` Signature=`%s`", cl ? cl->nativeprefix.data() : "???", mid->name.data(), mid->signature.data());
+ #endif
+         try {
+             return static_cast<jnivm::impl::MethodHandleBase<T>*>(mid->nativehandle.get())->InstanceInvoke(ENV::FromJNIEnv(env), obj, param, jnivm::impl::MethodHandleBase<T>{});
+@@ -261,7 +263,7 @@ template<class T> T jnivm::MDispatchBase2<T>::CallMethod(JNIEnv *env, jobject ob
+     if (mid && mid->nativehandle) {
+         auto clz = JNITypes<std::shared_ptr<Class>>::JNICast(ENV::FromJNIEnv(env), cl); 
+ #ifdef JNI_TRACE
+-        LOG("JNIVM", "Call NonVirtual Member Function Class=`%s` Method=`%s` Signature=`%s`", clz ? clz->nativeprefix.data() : "???", mid->name.data(), mid ? mid->signature.data() : "???");
++        LOG_CALL("JNIVM", "Call NonVirtual Member Function Class=`%s` Method=`%s` Signature=`%s`", clz ? clz->nativeprefix.data() : "???", mid->name.data(), mid ? mid->signature.data() : "???");
+ #endif
+         mid = findNonVirtualOverload(clz.get(), mid);
+         try {
+@@ -295,7 +297,7 @@ template<class T> T jnivm::MDispatchBase2<T>::CallMethod(JNIEnv *env, jclass _cl
+ #endif
+     if (mid && mid->nativehandle) {
+ #ifdef JNI_TRACE
+-        LOG("JNIVM", "Call Static Function Class=`%s` Method=`%s` Signature=`%s`", cl ? cl->nativeprefix.data() : "???", mid->name.data(), mid ? mid->signature.data() : "???");
++        LOG_CALL("JNIVM", "Call Static Function Class=`%s` Method=`%s` Signature=`%s`", cl ? cl->nativeprefix.data() : "???", mid->name.data(), mid ? mid->signature.data() : "???");
+ #endif
+         try {
+              return static_cast<jnivm::impl::MethodHandleBase<T>*>(mid->nativehandle.get())->StaticInvoke(ENV::FromJNIEnv(env), cl.get(), param, jnivm::impl::MethodHandleBase<T>{});

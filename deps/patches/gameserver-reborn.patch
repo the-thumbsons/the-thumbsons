@@ -278,6 +278,28 @@ index ff27ac7..8a18bc2 100644
  
  const router = Router();
  
+diff --git a/src/routes/mhRoutes/gameplayconfig/gameplayconfig.controller.js b/src/routes/mhRoutes/gameplayconfig/gameplayconfig.controller.js
+index c3495f8..6048912 100644
+--- a/src/routes/mhRoutes/gameplayconfig/gameplayconfig.controller.js
++++ b/src/routes/mhRoutes/gameplayconfig/gameplayconfig.controller.js
+@@ -2,6 +2,8 @@ import { Router } from "express";
+ 
+ import protobuf from "protobufjs";
+ import fs from "fs";
++import { gameNow } from "../../../thumbsons-clock.js";
++import { snowConfig } from "../../../thumbsons-snow.js";
+ 
+ const router = Router();
+ 
+@@ -15,6 +17,8 @@ router.get("/", async (req, res, next) => {
+     const gameplayConfigJSON = JSON.parse(
+       fs.readFileSync("configs/GameplayConfig.json"),
+     );
++    // The Thumbsons: the snow Christmas 2023 is missing (see thumbsons-snow.js)
++    gameplayConfigJSON.item.push(...snowConfig(gameNow()));
+     let message = GameplayConfigResponse.create(gameplayConfigJSON);
+ 
+     res.type("application/x-protobuf"); // Make sure the client knows it's protobuf
 diff --git a/src/routes/mhRoutes/games/games.controller.js b/src/routes/mhRoutes/games/games.controller.js
 index 8e21a43..7c39be8 100644
 --- a/src/routes/mhRoutes/games/games.controller.js
@@ -4111,19 +4133,20 @@ index 0000000..297e74e
 +}
 diff --git a/src/thumbsons-events.js b/src/thumbsons-events.js
 new file mode 100644
-index 0000000..94a7f6b
+index 0000000..a4c47dd
 --- /dev/null
 +++ b/src/thumbsons-events.js
-@@ -0,0 +1,275 @@
+@@ -0,0 +1,288 @@
 +// The Thumbsons: which event the game plays, by the date (GPL-3.0, like the rest of this server).
 +//
 +// The game's events are long over, but the game still starts one when its clock says the event is on. So the game's
 +// clock is set before the server listens (thumbsons-clock.js), and that chooses the event:
 +//
-+//   auto    (the default) today's date, in the newest earlier year that had an event on that day. A holiday (New Year,
-+//           Valentine's, Spring, Pride, Summer, Halloween, Thanksgiving, Christmas) beats a story event; then the
-+//           newest year wins. The clock is set back whole years, so the event's days follow the real calendar.
-+//           Seasons switched off (and story events, if switched off) aren't chosen.
++//   auto    (the default) today's date, in an earlier year that had an event on that day. A holiday (New Year,
++//           Valentine's, Spring, Pride, Summer, Halloween, Thanksgiving, Christmas) beats a story event. Each holiday
++//           plays one of its years each time it comes, in turn (turnOf): the newest, then a year older each time.
++//           Of story events, the newest year wins. The clock is set back whole years, so the event's days follow the
++//           real calendar. Seasons switched off (and story events, if switched off) aren't chosen.
 +//   pinned  one event, from its first day; the clock then runs. When the event is over, back to auto; or, with
 +//           repeat, the clock goes back to its first day again (the town's times with it: its progress stays).
 +//   date    a day of the player's choosing (2014-01-01 to 2024-09-25): the game's clock is that day when it was
@@ -4194,9 +4217,20 @@ index 0000000..94a7f6b
 +  return Number.isFinite(ms) && new Date(ms).toISOString().slice(0, 10) === text ? ms : null;
 +}
 +
-+// Automatic: {years, event} for the real time `now`, from the events on today's date in earlier years. The event on
-+// last time (`lastEvent`, at `lastYears`) goes on while it's on, unless a holiday has come since a story event: the
-+// clock only moves when it must. Otherwise a holiday before a story event; then one with a week or more left (one
++// Whose turn it is: the event Automatic plays for the holiday `season` when it begins in the real year `year`. The
++// years it can play go newest first, one year older each time, and after the oldest the newest again. The first time
++// round began with Christmas 2026, so the other holidays' began in 2027. It goes by the year alone, not by what was
++// played: a holiday missed, or a lost thumbsons-clock.json, changes nothing.
++export function turnOf(season, year, events = calendar().events) {
++  const turns = events.filter((e) => e.season === season && playable(e)).sort((a, b) => b.start - a.start);
++  const since = year - (season === "christmas" ? 2026 : 2027);
++  return turns.length ? turns[((since % turns.length) + turns.length) % turns.length] : null;
++}
++
++// Automatic: {years, event} for the real time `now`, from the events on today's date in earlier years. Of a holiday's
++// events, only the one whose turn it is (it began in the real year e.year + years: January's Christmas is December's).
++// The event on last time (`lastEvent`, at `lastYears`) goes on while it's on, unless a holiday has come since a story
++// event: the clock only moves when it must. Otherwise a holiday before a story event; then one with a week or more left (one
 +// that's ending would soon be followed by another jump); then the newest year; then the one with the most time left.
 +// With none, `lastYears` stays (no jump).
 +const WEEK_MS = 7 * DAY_MS;
@@ -4206,7 +4240,8 @@ index 0000000..94a7f6b
 +  for (let years = 1; years <= latest; years++) {
 +    const game = yearsBack(now, years);
 +    for (const e of eventsAt(game, events))
-+      if (playable(e) && wanted(e, prefs)) found.push({ years, event: e, left: e.end * 1000 - game });
++      if (playable(e) && wanted(e, prefs) && (e.season === "story" || turnOf(e.season, e.year + years, events) === e))
++        found.push({ years, event: e, left: e.end * 1000 - game });
 +  }
 +  if (found.length === 0) return { years: lastYears ?? Math.max(1, new Date(now).getUTCFullYear() - 2024), event: null };
 +  const best = Math.max(...found.map((f) => rank(f.event)));
@@ -4392,10 +4427,10 @@ index 0000000..94a7f6b
 +}
 diff --git a/src/thumbsons-mods.js b/src/thumbsons-mods.js
 new file mode 100644
-index 0000000..fcfe7c1
+index 0000000..633d515
 --- /dev/null
 +++ b/src/thumbsons-mods.js
-@@ -0,0 +1,248 @@
+@@ -0,0 +1,341 @@
 +// The Thumbsons: mods, for the app's Mods window (GPL-3.0, like the rest of this server).
 +//
 +// The app runs this while the server is stopped, after backing up the town, with the server's config (the one it
@@ -4403,7 +4438,8 @@ index 0000000..fcfe7c1
 +//
 +//   node src/thumbsons-mods.js read CONFIG          {"ok":true,"players":[{"id","level","xp","money","donuts",
 +//                                                     "currency":{"TYPE":N}}]} (donuts null: no donuts file yet; with
-+//                                                     more than one town, the one the game opens comes first)
++//                                                     more than one town, the one the game opens comes first).
++//                                                     "junk": how much there is; "tutorial": still in the tutorial
 +//   node src/thumbsons-mods.js apply CONFIG JSON    JSON: {"id", "donuts":N, "money":N, "level":N, "xp":N,
 +//                                                     "currency":{"TYPE":N}}, any of them. "id" says which player (it
 +//                                                     may be left out: the town the game opens). The answer's "before"
@@ -4413,6 +4449,9 @@ index 0000000..fcfe7c1
 +//                                                     goes from the town)
 +//   node src/thumbsons-mods.js skip CONFIG HOURS [ID]  every time in the player's town goes HOURS earlier: what was
 +//                                                     building or waiting is done (negative: later again, for Undo)
++//   node src/thumbsons-mods.js clear CONFIG [ID]    takes all the junk (JUNK) out of the player's town. The answer's
++//                                                     "cleared" says how many, and "removed" holds them, for Undo.
++//   node src/thumbsons-mods.js unclear CONFIG JSON [ID]  puts an answer's "removed" back, each where it was
 +//
 +// "currency" is an event's own currency (its prize track's, its tokens): the town keeps it among its spendables. Only
 +// the types the calendar lists for an event (thumbsons-calendar.json) are taken, and only once the town has them: the
@@ -4421,12 +4460,14 @@ index 0000000..fcfe7c1
 +// Every copy of the town changes together (thumbsons-save.js). On any error nothing is written: {"ok":false,"error"}.
 +import fs from "fs";
 +import path from "path";
++import zlib from "zlib";
 +import { fileURLToPath } from "url";
 +import { calendar } from "./thumbsons-events.js";
 +import { currentPlayer } from "./thumbsons-players.js";
 +import {
 +  changeTown,
 +  donutsFileBytes,
++  landType,
 +  players,
 +  proto,
 +  putDonutsFile,
@@ -4445,6 +4486,13 @@ index 0000000..fcfe7c1
 +export const MAX_SKIP_HOURS = 24 * 30;
 +export const MAX_XP = 2000000000;
 +export const MAX_CURRENCY = 99999;
++
++// The junk every new town is strewn with: the game's Debris_00 to Debris_04 (barrels, weeds, broken TVs). The game
++// takes a piece away once a character has cleaned it up, so a town without any is a town it knows.
++export const JUNK = new Set([1026, 1034, 1035, 1036, 1037]);
++// The tutorial has the player clean some up. Its last quest to need any is WorkingHard (6); FinishedTutorial is 98.
++const inTutorial = (land) => !(land.questData ?? []).some((q) => (q.questID === 6 || q.questID === 98) && (q.questState === 5 || q.timesCompleted > 0));
++const junkIn = (land) => (land.buildingData ?? []).filter((b) => JUNK.has(b.building)).length;
 +
 +const whole = (v, lo, hi, what) => {
 +  const n = typeof v === "string" && /^-?\d+$/.test(v) ? Number(v) : v;
@@ -4482,6 +4530,8 @@ index 0000000..fcfe7c1
 +      money: long(land.userData?.money),
 +      donuts: await readDonuts(config.dataDirectory, id),
 +      currency,
++      junk: junkIn(land),
++      tutorial: inTutorial(land),
 +    });
 +  }
 +  return { ok: true, current: current || (ids.length === 1 ? ids[0] : ""), players: out };
@@ -4626,9 +4676,85 @@ index 0000000..fcfe7c1
 +  return { ok: true, id: who, hours: h, moved };
 +}
 +
++// The town's own count of its buildings, where it keeps one (0 counts too: a town that was nothing but junk).
++function countBuildings(land, more) {
++  if (land.innerLandData && Object.hasOwn(land.innerLandData, "numBuildings")) land.innerLandData.numBuildings += more;
++}
++
++// Takes the junk out of every copy of the town. "removed", for Undo: for each different set of pieces taken out, the
++// copies it came from, each piece's place in the town's list, and the pieces (a LandMessage of only them, deflated).
++export async function clear(config, id) {
++  const who = await playerFor(config, id);
++  const Land = await landType();
++  const removed = [];
++  let cleared = 0;
++  await changeTown(
++    config.dataDirectory,
++    config.thumbsonsGameSaves,
++    who,
++    (land, file) => {
++      // The server's copy, read first, is the one that says; nothing is written if it says no.
++      if (!file.local) {
++        if (inTutorial(land)) throw new Error("the tutorial still needs the junk: finish it first");
++        cleared = junkIn(land);
++        if (!cleared) throw new Error("there's no junk in the town");
++      }
++      const at = [], pieces = [], left = [];
++      (land.buildingData ?? []).forEach((b, i) => {
++        if (JUNK.has(b.building)) at.push(i), pieces.push(b);
++        else left.push(b);
++      });
++      if (!at.length) return false;
++      land.buildingData = left;
++      countBuildings(land, -at.length);
++      const bytes = zlib.deflateSync(Land.encode(Land.create({ buildingData: pieces })).finish()).toString("base64");
++      const name = file.local ? path.basename(file.path) : "server";
++      const same = removed.find((r) => r.pieces === bytes && r.left === left.length && String(r.at) === String(at));
++      if (same) same.copies.push(name);
++      else removed.push({ copies: [name], left: left.length, at, pieces: bytes });
++      return true;
++    },
++    { onlyChanged: true },
++  );
++  return { ok: true, id: who, cleared, removed };
++}
++
++// Undo: the pieces go back to the places they had. A town that isn't as `clear` left it is refused, not guessed at.
++export async function unclear(config, removed, id) {
++  if (!Array.isArray(removed) || removed.length === 0) throw new Error("nothing to put back");
++  const who = await playerFor(config, id);
++  const Land = await landType();
++  const sets = removed.map((r) => {
++    const pieces = Land.decode(zlib.inflateSync(Buffer.from(String(r?.pieces), "base64"))).buildingData;
++    const at = r.at;
++    const right = Array.isArray(at) && at.length === pieces.length && at.every((n, i) => Number.isSafeInteger(n) && n >= 0 && (i === 0 || n > at[i - 1]));
++    if (!right || !Array.isArray(r.copies) || at.at(-1) >= r.left + at.length || !pieces.every((b) => JUNK.has(b.building)))
++      throw new Error("the junk to put back isn't as it was taken out");
++    return { ...r, pieces };
++  });
++  let restored = 0;
++  await changeTown(
++    config.dataDirectory,
++    config.thumbsonsGameSaves,
++    who,
++    (land, file) => {
++      const set = sets.find((s) => s.copies.includes(file.local ? path.basename(file.path) : "server"));
++      if (!set) return false;
++      const list = land.buildingData;
++      if (list.length !== set.left || junkIn(land)) throw new Error("the town isn't as it was after the junk went");
++      set.at.forEach((n, i) => list.splice(n, 0, set.pieces[i]));
++      countBuildings(land, set.at.length);
++      if (!file.local) restored = set.at.length;
++      return true;
++    },
++    { onlyChanged: true },
++  );
++  return { ok: true, id: who, restored };
++}
++
 +if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
 +  const [command, configFile, arg, more] = process.argv.slice(2);
-+  const usage = "usage: node thumbsons-mods.js read|apply|put|skip CONFIG [ARG] [ID]";
++  const usage = "usage: node thumbsons-mods.js read|apply|put|skip|clear|unclear CONFIG [ARG] [ID]";
 +  let result;
 +  try {
 +    if (!configFile) throw new Error(usage);
@@ -4637,6 +4763,8 @@ index 0000000..fcfe7c1
 +    else if (command === "apply") result = await apply(config, JSON.parse(arg ?? "{}"));
 +    else if (command === "put") result = await put(config, JSON.parse(arg ?? "[]"));
 +    else if (command === "skip") result = await skip(config, arg, more);
++    else if (command === "clear") result = await clear(config, arg);
++    else if (command === "unclear") result = await unclear(config, JSON.parse(arg ?? "[]"), more);
 +    else throw new Error(usage);
 +  } catch (e) {
 +    result = { ok: false, error: e instanceof SyntaxError ? "not JSON" : e.message };
@@ -5198,6 +5326,33 @@ index 0000000..8b375ba
 +  const temp = p + ".thumbsons-new";
 +  fs.writeFileSync(temp, bytes);
 +  fs.renameSync(temp, p);
++}
+diff --git a/src/thumbsons-snow.js b/src/thumbsons-snow.js
+new file mode 100644
+index 0000000..75b526c
+--- /dev/null
++++ b/src/thumbsons-snow.js
+@@ -0,0 +1,21 @@
++// The Thumbsons: Christmas 2023's falling snow (GPL-3.0, like the rest of this server).
++//
++// The game's flybys.xml has snow fall in Springfield all through Christmas 2023, but its art ("fallingsnow") isn't in
++// any package of the game's final content: the event is on, and nothing falls. Christmas 2022's snow
++// ("fallingsnowheavy") is there. It falls from XMAS2022_Early to XMAS2022_Act2Start, two dates the game lets its server
++// set (GET /mh/gameplayconfig, as EA moved other events' dates). So once Christmas 2022 is over on the game's clock,
++// they become the days Christmas 2023's snow should fall.
++//
++// Nothing else in the game reads XMAS2022_Early. XMAS2022_Act2Start also starts 2022's first blizzard (until
++// XMAS2022_Act3Start) and its second act's first quest (until XMAS2022_End): with those ends in the past, neither can
++// start again.
++const kChristmas2022Ends = Date.parse("2023-01-11T14:00:00Z"); // XMAS2022_End
++const kSnow = [
++  { name: "XMAS2022_GameConfig:Dates:XMAS2022_Early", value: "2023-12-06 14:01" }, // XMAS2023_Act1Start
++  { name: "XMAS2022_GameConfig:Dates:XMAS2022_Act2Start", value: "2024-01-16 14:00" }, // XMAS2023_ShatteredDreamsEnd
++];
++
++// What to add to the game's config, for the game's time `gameMs`.
++export function snowConfig(gameMs) {
++  return gameMs >= kChristmas2022Ends ? kSnow.map((item) => ({ ...item })) : [];
 +}
 diff --git a/src/thumbsons-town.js b/src/thumbsons-town.js
 new file mode 100644

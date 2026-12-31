@@ -26,12 +26,13 @@
 //   window manage                   choose Manage The Thumbsons in the app menu; the window logs what it shows and
 //                                   closes itself with its Done button
 //   window mods [JSON]              choose Mods… in the app menu; the window logs what it shows, then closes itself,
-//                                   or gathers the changes JSON gives ({"event":ID,"mods":{"donuts":N},"skip":H})
+//                                   or gathers the changes JSON gives ({"event":ID,"mods":{"donuts":N},"clear":true,"skip":H})
 //                                   and presses Apply and Restart
 //   video FILE [FLAGS]              ask for a video the way the game does (FILE in the game's content folder;
 //                                   FLAGS bit 0 = skippable). The game is told when it ends, as on Android.
 //   dump NAME                       save the next frame as NAME.bmp in the frames folder (logs/frames, or
 //                                   --frames-dir)
+//   stats NAME                      log how long the frames since the last 'stats' (or the start) took to draw
 //   pick LABEL                      answer the next picker with the choice called LABEL (or an index)
 //   text STRING                     answer the next text box
 //   alert N                         press button N (0 = first) on the next pop-up
@@ -51,6 +52,7 @@ public:
         std::function<void(const std::string&, int)> video;      // a video request, as the game makes one
         std::function<bool(int, int, unsigned char*)> readPixel;  // top-left origin, RGBA
         std::function<void(const std::string&)> dump;
+        std::function<void(const std::string&)> stats;            // log the frame times since the last one
     };
 
     // follow: keep reading steps appended to the file while the game runs (--script-follow), to drive it live.

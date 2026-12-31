@@ -107,6 +107,8 @@ input.find{width:100%;margin-top:8px;font:inherit;padding:6px 10px;border-radius
 .row.other{margin-top:8px;border-top:0;font-size:12.5px}
 .who.lang{margin-top:10px;color:inherit;font-size:13px}
 .mods #all{grid-template-rows:1fr auto}
+.buttons.junk{flex-wrap:nowrap;margin-top:7px;padding-top:8px;border-top:1px solid var(--line)}
+.buttons.junk button{flex:none}
 .fields.two{grid-template-columns:52px 1fr 34px 1fr}
 .who{display:flex;align-items:center;gap:8px;margin-top:4px;font-size:12px;color:var(--faint)}
 .who select,.currencies select{font:inherit;font-size:12px;border-radius:8px;background:rgba(255,255,255,.1);color:#fff;border:1px solid rgba(255,255,255,.18)}
@@ -454,7 +456,7 @@ const char* const kModsBody = R"HTML(
     <div class="today" id="today">…</div>
     <div class="pane" id="p-auto">
       <div class="coming" id="coming"></div>
-      <p class="small">Today's date in the newest year that had an event on it, holidays first. These take part:</p>
+      <p class="small">Today's date in an earlier year, holidays first. Each holiday plays its newest year, then a year older every time it comes. These take part:</p>
       <div class="switches" id="switches"></div>
       <div class="buttons"><button id="useAuto" onclick="pick('auto')">Use Automatic</button></div>
     </div>
@@ -483,11 +485,12 @@ const char* const kModsBody = R"HTML(
     </div>
     <div class="currencies" id="currencies"></div>
     <div class="buttons"><button onclick="setTown()">Set</button><span class="small" id="townNote"></span></div>
+    <div class="buttons junk"><button id="junk" onclick="clearJunk()" title="Every barrel, weed and broken TV, all at once. It gives no cash or XP. The side quests that ask you to clean some up can't be finished without any.">Clear all junk</button><span class="small" id="junkNote"></span></div>
   </div>
   <div class="card">
-    <h2>Time</h2>
+    <h2 class="head">Time <button onclick="skip(168)" title="A week ahead: every build, job and wait is done">Finish everything now</button></h2>
     <p class="small">Building and waiting move along; the date and events stay.</p>
-    <div class="buttons"><button onclick="skip(1)">Skip 1 hour</button><button onclick="skip(8)">8 hours</button><button onclick="skip(24)">24 hours</button><button onclick="skip(168)" title="A week ahead: every build, job and wait is done">Finish everything now</button></div>
+    <div class="buttons"><button onclick="skip(1)">Skip 1 hour</button><button onclick="skip(8)">8 hours</button><button onclick="skip(24)">24 hours</button></div>
   </div>
 </section>
 </main>
@@ -549,6 +552,21 @@ function showTown() {
   // Over the game, changes wait for one player: the choice stays until they're made.
   $('player').disabled = S.inGame && !!queue.player;
   currencies();
+  // The junk: how much there is, or why it can't go yet.
+  const n = (p && p.junk) || 0, waiting = S.inGame && !!queue.clear;
+  $('junk').disabled = !n || p.tutorial || waiting;
+  $('junk').textContent = 'Clear all junk' + (n ? ' (' + fmt(n) + ')' : '');
+  $('junkNote').textContent = !p ? '' : !n ? 'There\'s none in your town.'
+    : p.tutorial ? 'The tutorial still needs it: finish that first.'
+    : 'A few side quests need some.';
+}
+function clearJunk() {
+  const p = player();
+  if (!p) return;
+  if (!S.inGame) return post({do: 'clear', player: p.id});
+  queue.clear = true;
+  queue.player = p.id;
+  showTown(); showQueue();
 }
 function choosePlayer() { who = $('player').value; showTown(); }
 // The event on at the next start: the currencies of it the town has (the game makes them when the event starts).
@@ -685,7 +703,7 @@ function setTown() {
   note('');
   if (!S.inGame) return post({do: 'apply', mods: m, player: p.id});
   if (any) queue.mods = m; else delete queue.mods;
-  if (any || queue.skip) queue.player = p.id; else delete queue.player;
+  if (any || queue.skip || queue.clear) queue.player = p.id; else delete queue.player;
   showTown(); showQueue();
 }
 function skip(h) {
@@ -718,6 +736,7 @@ function showQueue() {
   if (sw.some(([, on]) => !on)) parts.push('Automatic leaves out ' + sw.filter(([, on]) => !on).map(([k]) => label(k)).join(', '));
   if (sw.some(([, on]) => on)) parts.push('Automatic chooses ' + sw.filter(([, on]) => on).map(([k]) => label(k)).join(', '));
   if (queue.mods) parts.push(Object.entries(queue.mods).map(([k, v]) => k === 'currency' ? 'event currencies' : named[k] + ' ' + fmt(v)).join(', '));
+  if (queue.clear) parts.push('clear all junk');
   if (queue.skip) parts.push(queue.skip === FINISH ? 'finish everything' : 'skip ' + queue.skip + ' h');
   if (queue.undo) parts.unshift('undo ' + S.undo);
   $('note').className = parts.length ? 'small queued' : 'small';
@@ -726,7 +745,7 @@ function showQueue() {
   $('done').classList.toggle('long', parts.length > 0);
 }
 function done() {
-  if (S.inGame && (queue.event || queue.mods || queue.skip || queue.undo || queue.repeat !== undefined || queue.seasons)) post({do: 'restart', queue});
+  if (S.inGame && (queue.event || queue.mods || queue.clear || queue.skip || queue.undo || queue.repeat !== undefined || queue.seasons)) post({do: 'restart', queue});
   else post({do: 'close'});
 }
 function result(text, ok) { $('status').textContent = text; $('status').className = 'status' + (ok ? '' : ' problem'); }

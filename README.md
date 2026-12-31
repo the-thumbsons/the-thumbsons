@@ -15,10 +15,10 @@ hidden while you play and stops when you quit. You bring your own copy of the ga
 - Imports a town from elsewhere: a `.land`, a `.pb`, the game's own save file or a backup, alone or in a zip, 7z
   or folder. Drop it on the launcher
 - Seasonal events come back by themselves: Halloween in October, Christmas in December, and the rest of the year's
-  holidays, each from the latest year the game ran it. Or choose any event yourself, play it again and again, or
-  start the game on a date of your choosing
-- Mods: set your donuts, money, level, XP and event currency, skip time ahead or finish everything now, from the
-  launcher or in the game (Cmd+Shift+M)
+  holidays. Each one plays a different year every time it comes, starting with the latest. Or choose any event
+  yourself, play it again and again, or start the game on a date of your choosing
+- Mods: set your donuts, money, level, XP and event currency, clear all the junk, skip time ahead or finish
+  everything now, from the launcher or in the game (Cmd+Shift+M)
 - The game in its own languages: English, Spanish, Portuguese, French, German, Italian, Russian, Korean, Chinese and
   more (the app's own windows are in English)
 - Checks your copy of the game against EA's signature before setting anything up
@@ -54,9 +54,9 @@ year: on December 20, 2026, the game plays December 20, 2023, and Christmas 2023
 for everyone. **Mods**, at the top right of the launcher or Cmd+Shift+M in the game, also lets you choose one event
 (it plays from its first day, then goes back to Automatic, or starts again with Repeat), start the game on any day
 from 2014 to September 25, 2024, leave seasons out of Automatic, or switch events off. It also sets your donuts,
-money, level, XP and the event's currencies, and skips time ahead or finishes everything at once. Each change backs
-your town up first and can be undone. In the game, changes wait for Apply and Restart, which quits and opens the
-game again with them.
+money, level, XP and the event's currencies, clears all the junk lying around, and skips time ahead or finishes
+everything at once. Each change backs your town up first and can be undone. In the game, changes wait for Apply and
+Restart, which quits and opens the game again with them.
 
 ## If it says "Cannot Connect to Server"
 The game's message goes on "After January 24th 2025, the TSTO servers will no longer be available". The Thumbsons

@@ -95,16 +95,18 @@ bool switchTown(OtherTown& town, std::string& error);
 void forgetTown();   // the player said no: findTown's copies go
 void forgetDonuts(); // import the town without the donuts that came with it
 
-// Mods (the Mods window, and --mod, --skip-ahead, --finish-all, --undo-mod). They change the town's files (the
+// Mods (the Mods window, and --mod, --clear-junk, --skip-ahead, --finish-all, --undo-mod). They change the town's files (the
 // built-in server's thumbsons-mods.js does it, in every copy of the town), so only while the game and the server aren't
 // running: over the game, the window asks the game to quit first (Pending::MODS). One player's town at a time: the one
 // named, or the one the game opens. Each batch backs up the town first and remembers how to undo all of it at once.
 // `summary` is a line for the player and the log.
 bool readMods(std::string& json, std::string& error);  // {"ok":true,"players":[{"id","level","xp","money","donuts",
-                                                        //   "currency":{"TYPE":N}}]}
+                                                        //   "currency":{"TYPE":N},"junk":N,
+                                                        //   "tutorial":true|false}]}
 struct ModBatch {
     std::string player;      // the player's id ("": the one whose town the game opens)
     std::string changes;     // JSON: {"donuts","money","level","xp","currency":{"TYPE":N}}, any of them ("": none)
+    bool clearJunk = false;  // then all the junk goes (not during the tutorial, which needs it)
     int skipHours = 0;       // then every time in the town this many hours earlier: what was building is done
     bool undoFirst = false;  // first undo the last batch
 };
@@ -128,9 +130,10 @@ bool setEventSeason(const std::string& name, bool on, std::string& summary, std:
 struct Pending {
     enum Kind { NONE, RESTORE, SET_UP_AGAIN, IMPORT_TOWN, SWITCH_TOWN, MODS } kind = NONE;
     std::string backup;  // for RESTORE
-    // For MODS, any of: mods to apply (JSON), hours to skip ahead, the last mod to undo, for one player. Event changes
+    // For MODS, any of: mods to apply (JSON), junk to clear, hours to skip ahead, the last mod to undo, for one player. Event changes
     // need nothing here: they're settings, read at the next start.
     std::string mods;
+    bool clearJunk = false;
     int skipHours = 0;
     bool undo = false;
     std::string player;

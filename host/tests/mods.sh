@@ -1,5 +1,5 @@
 #!/bin/bash
-# Mods and events (--events, --set-event, --mods, --mod, --skip-ahead, --undo-mod, --test-mods-window), on copies of a
+# Mods and events (--events, --set-event, --mods, --mod, --clear-junk, --skip-ahead, --undo-mod, --test-mods-window), on copies of a
 # data folder.
 #
 #   host/tests/mods.sh [HOST_BINARY] [--play]
@@ -8,7 +8,7 @@
 # an APFS clone of it in a throwaway folder, deleted at the end, and the real one is checked to be unchanged.
 # --play also plays (a development build only, about 5 minutes; the app must not be running): into the town, Mods…
 # from the app menu, Halloween 2023 and 4,242 donuts gathered, Apply and Restart; then the copy that opens again plays
-# into the town and the test checks that the game made Halloween 2023's event and kept the donuts.
+# into the town and the test checks that the game made Halloween 2023's event, kept the donuts, and left the junk gone.
 set -u
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 HOST="$ROOT/mcpelauncher/build/thumbsons-host/thumbsons-host"
@@ -114,6 +114,43 @@ run --undo-mod > /dev/null
 [ "$(values "$D")" = "$start_values" ] && ok "  ...and its Undo goes back to before both" || bad "  ...and its Undo goes back to before both" "$(values "$D")"
 [ "$(ls "$D/saves/backups" | tail -1)" \> "$(ls "$SRC/saves/backups" 2>/dev/null | tail -1)" ] &&
     ok "mods back the town up first" || bad "mods back the town up first"
+
+# Clear all junk: every piece goes from every copy, Undo puts it back byte for byte; not in the tutorial, which needs it.
+D="$(clone)"
+junk="$(run --mods | sed -nE 's/^  Junk: ([0-9]+)$/\1/p' | head -1)"
+if [ "${junk:-0}" -gt 0 ]; then
+    before="$(fingerprint "$D")"
+    start_values="$(values "$D")"
+    commas="$(sed -E -e ':a' -e 's/([0-9])([0-9]{3})($|,)/\1,\2\3/' -e 'ta' <<< "$junk")"
+    expect "--clear-junk clears it all" "^Cleared all the junk: $commas pieces?\." --clear-junk
+    expect "  ...and --mods says there's none" "^  Junk: 0$" --mods
+    [ "$(values "$D")" = "$start_values" ] && ok "  ...with the town's values as they were" || bad "  ...with the town's values as they were" "$(values "$D")"
+    expect "  ...undone" "^Undid clear all junk" --undo-mod
+    [ "$(fingerprint "$D")" = "$before" ] && ok "  ...byte for byte, in every copy" || bad "  ...byte for byte, in every copy"
+    expect "a mod, the junk and time together" "Set money 5\. Cleared all the junk: $commas pieces?\. Skipped ahead 3 hours" \
+        --mod money=5 --clear-junk --skip-ahead 3
+    expect "  ...one Undo for all of it" "^Undid money 5, clear all junk and skip ahead 3 hours" --undo-mod
+    [ "$(values "$D")" = "$start_values" ] && [ "$(fingerprint "$D")" = "$before" ] && ok "  ...byte for byte, in every copy" ||
+        bad "  ...byte for byte, in every copy" "$(values "$D")"
+    run --clear-junk > /dev/null
+    refuses "no junk left to clear" "There's no junk in the town" --clear-junk
+    (cd "$SERVER" && "$NODE" --input-type=module -e '
+import fs from "fs"; import { landType } from "./src/thumbsons-save.js";
+const L = await landType(), f = process.argv[1], land = L.decode(fs.readFileSync(f)); land.userData.money = 4242;
+fs.writeFileSync(f, L.encode(land).finish());' "$D/saves/$ID/$ID.land")
+    refuses "cleared junk, once the town is played since, isn't put back" "played since.*something may stand where the junk was" --undo-mod
+    D="$(clone)"
+    (cd "$SERVER" && "$NODE" --input-type=module -e '
+import { changeTown } from "./src/thumbsons-save.js";
+await changeTown(process.argv[1] + "/saves", process.argv[1] + "/data/files/save", process.argv[2], (land) => {
+  land.questData = land.questData.filter((q) => q.questID !== 6 && q.questID !== 98);
+});' "$D" "$ID")
+    before="$(fingerprint "$D")"
+    refuses "junk the tutorial still needs" "tutorial still needs the junk" --clear-junk
+    [ "$(fingerprint "$D")" = "$before" ] && ok "  ...stays" || bad "  ...stays"
+else
+    echo "skip  Clear all junk: this town has none (--mods: $(run --mods | head -2))"
+fi
 
 # A player with no donuts file yet: Undo takes the one the mod made away again.
 D="$(clone)"
@@ -223,11 +260,20 @@ grep -q '^after Apply and Restart: mods requested: {"donuts":5000}, skip 8 h, th
     ok "  ...and Apply and Restart asks for them" || bad "  ...and Apply and Restart asks for them" "$out"
 grep -q "^finish: .*Finished everything: the town moved a week ahead" <<< "$out" && ok "Mods window: Finish everything now" || bad "Mods window: Finish everything now" "$out"
 grep -q "^undo finish: .*Undid finish everything" <<< "$out" && ok "  ...and its Undo" || bad "  ...and its Undo" "$out"
+if [ "${junk:-0}" -gt 0 ]; then
+    grep -qE "^junk: Clear all junk \($commas\) / A few side quests need some" <<< "$out" && ok "Mods window: Clear all junk says how much there is" || bad "Mods window: Clear all junk says how much there is" "$out"
+    grep -q "^clear junk: .*Cleared all the junk: $commas " <<< "$out" && grep -q "^junk after: Clear all junk (off) / There's none in your town" <<< "$out" &&
+        ok "  ...clears it, then has nothing to do" || bad "  ...clears it, then has nothing to do" "$out"
+    grep -q "^undo clear junk: .*Undid clear all junk" <<< "$out" && grep -q "^junk back: Clear all junk ($commas) /" <<< "$out" &&
+        ok "  ...and its Undo" || bad "  ...and its Undo" "$out"
+    grep -q "^with junk: Clear all junk ($commas) (off) .*clear all junk · skip 8 h" <<< "$out" && grep -q "^after Apply and Restart: .*, clear all junk;" <<< "$out" &&
+        ok "  ...over the game, it waits for Apply and Restart" || bad "  ...over the game, it waits for Apply and Restart" "$out"
+fi
 grep -q "^launcher: .*, XP [0-9]" <<< "$out" && ok "Mods window: the XP field shows the town's XP" || bad "Mods window: the XP field shows the town's XP" "$out"
 grep -q "^unpackaged: greyed, no Play, not in this game version, in no season" <<< "$out" &&
     ok "Mods window: an event the game has no content for is greyed, not offered" || bad "Mods window: an event the game has no content for is greyed, not offered" "$out"
 clips="$(grep "^clipped" <<< "$out" | grep -v ": none$")"
-[ "$(grep -c "^clipped" <<< "$out")" -ge 7 ] && [ -z "$clips" ] &&
+[ "$(grep -c "^clipped" <<< "$out")" -ge 9 ] && [ -z "$clips" ] &&
     ok "Mods window: nothing cut off, on every tab, over the launcher and the game" || bad "Mods window: nothing cut off, on every tab, over the launcher and the game" "$(grep "^clipped" <<< "$out")"
 grep -q "^date: .*Date: .*the game's date 20 Oct 2019 .*The game's date is 20 Oct 2019 from the next start" <<< "$out" &&
     ok "Mods window: the Date tab sets the game's date" || bad "Mods window: the Date tab sets the game's date" "$out"
@@ -277,9 +323,10 @@ import fs from "fs"; import { landType, currencyType } from "./src/thumbsons-sav
 const [d, id] = process.argv.slice(1), L = await landType(), C = await currencyType();
 const land = L.toObject(L.decode(fs.readFileSync(`${d}/saves/${id}/${id}.land`)), { longs: String });
 const thoh = (land.specialEventsData?.specialEvent ?? []).some((e) => (e.variables?.variable ?? []).some((v) => v.name.startsWith("THOHXXXIV")));
-console.log(`halloween ${thoh} donuts ${C.decode(fs.readFileSync(`${d}/saves/${id}/${id}.currency`)).vcBalance}`);' "$D" "$ID")"
-        [ "$made" = "halloween true donuts 4242" ] && ok "  ...the game made Halloween 2023's event and kept the donuts" ||
-            bad "  ...the game made Halloween 2023's event and kept the donuts" "$made"
+const junk = land.buildingData.filter((b) => [1026, 1034, 1035, 1036, 1037].includes(b.building)).length;
+console.log(`halloween ${thoh} donuts ${C.decode(fs.readFileSync(`${d}/saves/${id}/${id}.currency`)).vcBalance} junk ${junk}`);' "$D" "$ID")"
+        [ "$made" = "halloween true donuts 4242 junk 0" ] && ok "  ...the game made Halloween 2023's event, kept the donuts, and saved the town with no junk" ||
+            bad "  ...the game made Halloween 2023's event, kept the donuts, and saved the town with no junk" "$made"
     fi
 fi
 
